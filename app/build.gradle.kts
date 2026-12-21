@@ -10,8 +10,8 @@ android {
         applicationId = "com.steadykey.vn"
         minSdk = 28
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.4"
+        versionCode = 17
+        versionName = "0.3.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

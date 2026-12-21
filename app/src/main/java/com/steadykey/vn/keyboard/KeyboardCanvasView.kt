@@ -152,8 +152,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
         isTouchable = false
         isFocusable = false
         isClippingEnabled = false
+        elevation = 0f
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         animationStyle = 0
+        enterTransition = null
+        exitTransition = null
     }
 
     // Hiệu ứng vệt sáng mờ dần (after-glow) 90ms kiểu Google Pixel khi nhả phím.
@@ -166,13 +169,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private val popupLingerRunnable = Runnable {
         lingeringKey = null
         spaceLangPreviewLabel = null
-        hideFloatingPopupContent()
+        dismissFloatingPopup()
         invalidate()
-    }
-    private val popupIdleDismissRunnable = Runnable {
-        if (activeKey == null && lingeringKey == null && spaceLangPreviewLabel == null) {
-            dismissFloatingPopup()
-        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1267,20 +1265,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 lastPopupWinW != desiredW ||
                 lastPopupWinH != desiredH
             ) {
+                val movedAcrossScreen = floatingPopupWindow.isShowing &&
+                    (lastPopupWinX != desiredX || lastPopupWinY != desiredY || lastPopupWinW != desiredW || lastPopupWinH != desiredH)
+                if (movedAcrossScreen) {
+                    // Tránh EMUI/Android 12 nội suy trượt/bay chéo cửa sổ PopupWindow khi đổi vị trí.
+                    popupOverlayView.clearStrip()
+                    runCatching { floatingPopupWindow.dismiss() }
+                }
                 lastPopupWinX = desiredX
                 lastPopupWinY = desiredY
                 lastPopupWinW = desiredW
                 lastPopupWinH = desiredH
-                if (floatingPopupWindow.isShowing) {
-                    runCatching {
-                        floatingPopupWindow.update(desiredX, desiredY, desiredW, desiredH)
-                    }
-                } else {
-                    floatingPopupWindow.width = desiredW
-                    floatingPopupWindow.height = desiredH
-                    runCatching {
-                        floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, desiredX, desiredY)
-                    }
+                floatingPopupWindow.width = desiredW
+                floatingPopupWindow.height = desiredH
+                runCatching {
+                    floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, desiredX, desiredY)
                 }
             }
 
@@ -1316,31 +1315,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun hideFloatingPopupContent() {
-        useFloatingPopup = false
-        popupOverlayView.clearStrip()
-        if (floatingPopupWindow.isShowing) {
-            if (heightMode.isFastNormalMode && isAttachedToWindow) {
-                // Thu gọn về 1x1px nằm gọn trong góc dưới bàn phím để 0 IPC show/dismiss khi gõ nhanh,
-                // đồng thời tuyệt đối KHÔNG chạm/che thanh nhập liệu của app.
-                val parkX = windowLocation[0]
-                val parkY = windowLocation[1] + (height - 1).coerceAtLeast(0)
-                if (lastPopupWinX != parkX || lastPopupWinY != parkY || lastPopupWinW != 1 || lastPopupWinH != 1) {
-                    lastPopupWinX = parkX
-                    lastPopupWinY = parkY
-                    lastPopupWinW = 1
-                    lastPopupWinH = 1
-                    runCatching { floatingPopupWindow.update(parkX, parkY, 1, 1) }
-                }
-                mainHandler.removeCallbacks(popupIdleDismissRunnable)
-                mainHandler.postDelayed(popupIdleDismissRunnable, POPUP_IDLE_DISMISS_MS)
-            } else {
-                dismissFloatingPopup()
-            }
-        }
+        dismissFloatingPopup()
     }
 
     private fun dismissFloatingPopup() {
-        mainHandler.removeCallbacks(popupIdleDismissRunnable)
         useFloatingPopup = false
         lastPopupWinX = Int.MIN_VALUE
         lastPopupWinY = Int.MIN_VALUE
@@ -2474,7 +2452,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         clearPendingRunnables()
         mainHandler.removeCallbacks(popupLingerRunnable)
-        mainHandler.removeCallbacks(popupIdleDismissRunnable)
         dismissFloatingPopup()
         super.onDetachedFromWindow()
     }
@@ -2507,7 +2484,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
         private const val KEY_FADE_DURATION_MS = 65L
         private const val POPUP_SCALE_DURATION_MS = 26L
         private const val POPUP_LINGER_MS = 18L
-        private const val POPUP_IDLE_DISMISS_MS = 450L
         private const val DWELL_TICK_INTERVAL_MS = 16L
     }
 }
