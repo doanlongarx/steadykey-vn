@@ -945,6 +945,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
         fillPaint.color = faceColor
         canvas.drawRoundRect(item.bounds, cornerRadius, cornerRadius, fillPaint)
 
+        val hasTranslucentGlass = keyTransparencyPercent > 0 || bgTransparencyPercent > 0
+        if (hasTranslucentGlass) {
+            // Phủ lớp kính mờ nhẹ (frosted tint) lên mặt phím khi bật trong suốt để nhìn rõ cả trên nền app tối.
+            val frostAlpha = (keyTransparencyPercent * 0.28f).toInt().coerceIn(8, 28)
+            fillPaint.color = Color.argb(frostAlpha, 255, 255, 255)
+            canvas.drawRoundRect(item.bounds, cornerRadius, cornerRadius, fillPaint)
+        }
         // Hiệu ứng matte ánh sáng nhẹ nửa trên phím tròn Pebble (chỉ vẽ khi độ trong suốt phím < 60%).
         if (palette.isPebbleStyle && keyTransparencyPercent < 60 && !showPressed) {
             val sheenAlpha = ((1f - keyTransparencyPercent / 60f) * 20f).toInt().coerceIn(0, 22)

@@ -188,6 +188,11 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         applyTransparentWindowStyle()
     }
 
+    override fun onConfigureWindow(win: android.view.Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        applyTransparentWindowStyle(win)
+    }
+
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         // Luôn báo đúng chiều cao thực của bàn phím (contentTopInsets / visibleTopInsets)
@@ -200,30 +205,49 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             (prefs.bgTransparencyPercent > 0 || prefs.keyTransparencyPercent > 0 || prefs.bgBlurEnabled)
     }
 
-    private fun applyTransparentWindowStyle() {
-        val win = window?.window ?: return
-        win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+    private fun applyTransparentWindowStyle(targetWindow: android.view.Window? = window?.window) {
+        val win = targetWindow ?: return
         win.setFormat(PixelFormat.TRANSLUCENT)
         win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             win.isNavigationBarContrastEnforced = false
         }
-        if (isTransparentOverlayActive()) {
+        val transparent = isTransparentOverlayActive()
+        if (transparent) {
+            @Suppress("DEPRECATION")
             win.navigationBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            win.statusBarColor = Color.TRANSPARENT
         }
 
-        // Android 12+ (API 31+): Làm mờ nền bằng SurfaceFlinger (KHÔNG xóa decorView.background để giữ BackgroundBlurDrawable).
+        // Android 12+ (API 31+): Đặt CẢ blurBehindRadius (FLAG_BLUR_BEHIND ở tầng SurfaceFlinger)
+        // lẫn setBackgroundBlurRadius() — chỉ đặt nền trong suốt 1 lần trước khi bật blur để KHÔNG ghi đè
+        // BackgroundBlurDrawable của decorView.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val blurRadiusPx = if (::prefs.isInitialized && prefs.bgBlurEnabled) {
-                val radiusDp = 4f + (prefs.bgBlurPercent / 100f) * 32f
-                (radiusDp * resources.displayMetrics.density).toInt().coerceIn(12, 120)
+                val radiusDp = 6f + (prefs.bgBlurPercent / 100f) * 34f
+                (radiusDp * resources.displayMetrics.density).toInt().coerceIn(16, 130)
             } else {
                 0
             }
-            if (win.peekDecorView() != null) {
-                runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+            if (win.peekDecorView() == null || win.decorView.background == null) {
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             }
+            val lp = win.attributes
+            if (lp != null) {
+                if (blurRadiusPx > 0) {
+                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    lp.blurBehindRadius = blurRadiusPx
+                } else {
+                    lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                    lp.blurBehindRadius = 0
+                }
+                win.attributes = lp
+            }
+            runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
         } else {
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             win.decorView.background = null
         }
 
