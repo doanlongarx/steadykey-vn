@@ -130,8 +130,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var lastSpaceTapMs: Long = 0L
     private var lastKeyWasWordChar: Boolean = false
     private var spaceDownX: Float = 0f
-    private var lastCursorStepX: Float = 0f
-    private var isSpaceCursorDragging: Boolean = false
+    private var isSpaceLangSwiping: Boolean = false
+    private var spaceLangSwitchedInGesture: Boolean = false
+    private var spaceLongPressFired: Boolean = false
+    private var enterEmojiOpenedOnHold: Boolean = false
     private var backspaceFastTickCount: Int = 0
     private var useFloatingPopup: Boolean = false
     private var lastPopupWinX: Int = Int.MIN_VALUE
@@ -189,12 +191,28 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
     private val altPopupRunnable = Runnable {
         val key = activeKey ?: return@Runnable
-        if (key.type == KeyType.CHARACTER && key.alternates.isNotEmpty()) {
+        if ((key.type == KeyType.CHARACTER || key.type == KeyType.GLOBE_COMMA) && key.alternates.isNotEmpty()) {
             isShowingAlternates = true
-            selectedAlternateIndex = 0
+            selectedAlternateIndex = if (key.type == KeyType.GLOBE_COMMA && key.alternates.size >= 2) 1 else 0
             triggerHaptic(isLight = true)
             syncPopupOverlay()
             invalidate()
+        }
+    }
+    private val spaceHoldRunnable = Runnable {
+        val key = activeKey ?: return@Runnable
+        if (key.type == KeyType.SPACE) {
+            spaceLongPressFired = true
+            triggerHaptic(isLight = true)
+            invalidate()
+        }
+    }
+    private val enterEmojiLongPressRunnable = Runnable {
+        val key = activeKey ?: return@Runnable
+        if (key.type == KeyType.ENTER && heightMode.isFastNormalMode) {
+            enterEmojiOpenedOnHold = true
+            triggerHaptic(isLight = true)
+            actionListener?.onOpenEmojiPicker()
         }
     }
 
@@ -523,15 +541,16 @@ class KeyboardCanvasView @JvmOverloads constructor(
         }
 
         if (isStandard) {
+            // Kích thước & tỉ lệ chuẩn Laban Key đo trực tiếp từ video tham chiếu trên MNA-AL00 (~188dp).
             return KeyboardLayoutSpec.LayoutMetrics(
-                toolbarHeightPx = dp(46f),
-                topPaddingPx = dp(5f),
-                vietRowHeightPx = dp(40f),
-                keyRowHeightPx = dp(47f),
-                gapPx = dp(5f),
-                sidePaddingPx = dp(4f),
+                toolbarHeightPx = dp(42f),
+                topPaddingPx = dp(6f),
+                vietRowHeightPx = dp(36f),
+                keyRowHeightPx = dp(40f),
+                gapPx = dp(5.5f),
+                sidePaddingPx = dp(3f),
                 bottomPaddingPx = dp(6f) + bottomInsetPx,
-                backspaceExtraGapPx = dp(6f)
+                backspaceExtraGapPx = 0f
             )
         }
 
@@ -617,8 +636,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
             quickSettingsVisible = quickSettingsVisible,
             transparencyPercent = keyTransparencyPercent,
             isPixelMode = heightMode.isPixelMode,
-            showEmojiKey = heightMode.isFastNormalMode,
-            activeHalf = if (heightMode.isHalfQwertyMode) parkinsonActiveHalf else null
+            showEmojiKey = heightMode.isPixelMode,
+            activeHalf = if (heightMode.isHalfQwertyMode) parkinsonActiveHalf else null,
+            isStandardLabanMode = heightMode == KeyboardHeightMode.STANDARD
         )
         if (accessibilityManager?.isTouchExplorationEnabled == true) {
             accessibilityHelper.invalidateRoot()
@@ -642,11 +662,12 @@ class KeyboardCanvasView @JvmOverloads constructor(
         // - Chế độ LARGE / STANDARD: chỉ hiện khi nhấn giữ bánh răng trên phím ?123 / ABC.
         val isStandard = heightMode == KeyboardHeightMode.STANDARD
         val isPixel = heightMode.isPixelMode
+        val isLabanStyle = isStandard && !isPixel
         val cornerRadius = dp(
             when {
                 isPixel -> if (isLandscape()) 6f else 7f
-                isLandscape() -> if (isStandard) 8f else 10f
-                isStandard -> 9.5f
+                isLabanStyle -> if (isLandscape()) 5f else 6f
+                isLandscape() -> 10f
                 else -> 12.5f
             }
         )
@@ -691,7 +712,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val isPebble = palette.isPebbleStyle
         val keyCornerRadius = cornerRadius
         val dotRadius = dp(2.8f)
-        textPaint.typeface = if (isPixel) normalTypeface else boldTypeface
+        textPaint.typeface = if (isPixel || isLabanStyle) normalTypeface else boldTypeface
         for (r in layout.keyRows.indices) {
             val row = layout.keyRows[r]
             for (c in row.indices) {
@@ -724,17 +745,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 val fgColor = resolveKeyTextColor(item, isPressed)
                 if (item.type == KeyType.EMOJI) {
                     drawEmojiKeyIcon(canvas, item, fgColor)
-                } else if (isPixel && drawPixelVectorKeyIcon(canvas, item, fgColor)) {
-                    // Đã vẽ icon vector sắc nét kiểu Pixel (Shift / Backspace / Enter).
+                } else if (item.type == KeyType.GLOBE_COMMA) {
+                    drawGlobeCommaKeyIcon(canvas, item, fgColor)
+                } else if (item.type == KeyType.MODE_NUMPAD) {
+                    drawNumpadKeyIcon(canvas, item, fgColor)
+                } else if ((isPixel || isLabanStyle) && drawPixelVectorKeyIcon(canvas, item, fgColor)) {
+                    // Đã vẽ icon vector sắc nét (Shift / Backspace / Enter / Search / Send / Done).
                 } else {
                     textPaint.textSize = when (item.type) {
-                        KeyType.SPACE -> sp(if (isPixel) 13f else if (isStandard) 14f else 15f)
-                        KeyType.ENTER, KeyType.MODE_SYMBOLS, KeyType.MODE_LETTERS -> sp(if (isPixel) 14f else if (isStandard) 15f else 16f)
+                        KeyType.SPACE -> sp(if (isPixel || isLabanStyle) 13f else 15f)
+                        KeyType.ENTER, KeyType.MODE_SYMBOLS, KeyType.MODE_SYMBOLS_PAGE2, KeyType.MODE_LETTERS -> sp(if (isPixel || isLabanStyle) 13.5f else 16f)
                         KeyType.BACKSPACE, KeyType.SHIFT -> sp(if (isStandard) 20f else 23f)
                         else -> if (item.label.length > 1) {
-                            sp(if (isPixel || isStandard) 15.5f else 18f)
+                            sp(if (isPixel || isStandard) 15f else 18f)
                         } else {
-                            sp(if (isPixel) (if (isLandscape()) 19f else 22.5f) else if (isStandard) 21f else 24f)
+                            sp(if (isPixel) (if (isLandscape()) 19f else 22.5f) else if (isLabanStyle) (if (isLandscape()) 18.5f else 21.5f) else 24f)
                         }
                     }
                     textPaint.color = fgColor
@@ -758,17 +783,20 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     canvas.drawRoundRect(sheenRect, barH / 2f, barH / 2f, fillPaint)
                 }
 
-                // Pixel top-row subtle digit hints (1..0).
-                if (isPixel && item.subLabel.isNotEmpty() && !isPressed) {
+                // Gợi ý nhỏ góc trên phải: số 1..0 trên hàng đầu (Pixel / Laban) hoặc icon ☺ trên Enter.
+                if (item.type == KeyType.ENTER && item.subLabel == "☺" && !isPressed) {
+                    val iconColor = Color.argb(190, Color.red(fgColor), Color.green(fgColor), Color.blue(fgColor))
+                    drawMiniEmojiHint(canvas, item.bounds.right - dp(7.5f), item.bounds.top + dp(7.5f), dp(4.3f), iconColor)
+                } else if ((isPixel || isLabanStyle) && item.subLabel.isNotEmpty() && !isPressed) {
                     subLabelPaint.color = palette.subLabelColor
                     subLabelPaint.textSize = sp(if (isLandscape()) 8.5f else 9.5f)
                     canvas.drawText(
                         item.subLabel,
-                        item.bounds.right - dp(4.5f),
+                        item.bounds.right - dp(4.2f),
                         item.bounds.top + dp(10.5f),
                         subLabelPaint
                     )
-                } else if (!isPixel && item.alternates.isNotEmpty() && !isPressed) {
+                } else if (!isPixel && !isLabanStyle && item.alternates.isNotEmpty() && !isPressed && item.type == KeyType.CHARACTER) {
                     // Chấm nhỏ báo phím có ký tự tiếng Việt nhấn giữ (d/a/e/o/u).
                     fillPaint.color = palette.hintDotColor
                     canvas.drawCircle(
@@ -787,11 +815,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
                         Color.green(fgColor),
                         Color.blue(fgColor)
                     )
-                    val gearOuterRadius = dp(if (isLandscape()) 4.4f else 5.2f)
+                    val gearOuterRadius = dp(if (isLandscape()) 4.4f else 5.0f)
                     drawGearIcon(
                         canvas = canvas,
-                        cx = item.bounds.right - dp(10f),
-                        cy = item.bounds.top + dp(10f),
+                        cx = item.bounds.right - dp(9f),
+                        cy = item.bounds.top + dp(9f),
                         outerRadius = gearOuterRadius,
                         color = mutedColor
                     )
@@ -930,6 +958,43 @@ class KeyboardCanvasView @JvmOverloads constructor(
             strokePaint.color = borderColor
             canvas.drawRoundRect(item.bounds, cornerRadius, cornerRadius, strokePaint)
         }
+    }
+
+    private fun drawGlobeCommaKeyIcon(canvas: Canvas, item: KeyItem, color: Int) {
+        val cx = item.bounds.centerX()
+        val cy = item.bounds.centerY() - dp(3.5f)
+        val r = dp(if (isLandscape()) 6.0f else 7.2f)
+        iconPaint.color = color
+        iconPaint.strokeWidth = dp(1.25f)
+        canvas.drawCircle(cx, cy, r, iconPaint)
+        canvas.drawLine(cx - r, cy, cx + r, cy, iconPaint)
+        canvas.drawLine(cx, cy - r, cx, cy + r, iconPaint)
+        sheenRect.set(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r)
+        canvas.drawOval(sheenRect, iconPaint)
+
+        textPaint.color = color
+        textPaint.textSize = sp(if (isLandscape()) 10.5f else 12f)
+        canvas.drawText(",", cx, item.bounds.bottom - dp(3.5f), textPaint)
+    }
+
+    private fun drawNumpadKeyIcon(canvas: Canvas, item: KeyItem, color: Int) {
+        textPaint.color = color
+        textPaint.textSize = sp(if (isLandscape()) 8.5f else 10f)
+        val cx = item.bounds.centerX()
+        val cy = item.bounds.centerY()
+        canvas.drawText("12", cx, cy - dp(1.5f), textPaint)
+        canvas.drawText("34", cx, cy + dp(9.0f), textPaint)
+    }
+
+    private fun drawMiniEmojiHint(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        iconPaint.color = color
+        iconPaint.strokeWidth = dp(1.05f)
+        iconFillPaint.color = color
+        canvas.drawCircle(cx, cy, r, iconPaint)
+        canvas.drawCircle(cx - r * 0.34f, cy - r * 0.2f, r * 0.14f, iconFillPaint)
+        canvas.drawCircle(cx + r * 0.34f, cy - r * 0.2f, r * 0.14f, iconFillPaint)
+        sheenRect.set(cx - r * 0.48f, cy - r * 0.28f, cx + r * 0.48f, cy + r * 0.5f)
+        canvas.drawArc(sheenRect, 20f, 140f, false, iconPaint)
     }
 
     private fun drawEmojiKeyIcon(canvas: Canvas, item: KeyItem, color: Int) {
@@ -1121,25 +1186,33 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun computePopupRect(key: KeyItem, showingAlts: Boolean) {
         val landscape = isLandscape()
-        val popupHeight = dp(if (landscape) 48f else 62f)
+        val isLabanStandard = heightMode == KeyboardHeightMode.STANDARD && !landscape
+        val popupHeight = when {
+            isLabanStandard && !showingAlts -> dp(66f)
+            else -> dp(if (landscape) 48f else 62f)
+        }
         val popupWidth = when {
             showingAlts && key.alternates.isNotEmpty() -> {
-                dp(if (landscape) 48f else 56f) * key.alternates.size + dp(8f)
+                dp(if (landscape) 48f else 52f) * key.alternates.size + dp(8f)
             }
-            key.type != KeyType.CHARACTER -> {
-                // Giữ popup gọn dạng vuông/viên nang cho phím rộng (Space, Enter, Shift, Backspace)
-                // để vòng tròn tiến trình Dwell luôn tròn đều và không quá khổ.
+            key.type != KeyType.CHARACTER && key.type != KeyType.GLOBE_COMMA -> {
                 val label = popupDisplayLabel(key)
                 if (label.length >= 3) dp(if (landscape) 64f else 78f) else dp(if (landscape) 50f else 64f)
+            }
+            isLabanStandard -> {
+                max(key.bounds.width() * 1.24f, dp(42f))
             }
             else -> {
                 max(key.bounds.width() * 1.32f, dp(if (landscape) 48f else 56f))
             }
         }
         val left = (key.bounds.centerX() - popupWidth / 2f).coerceIn(dp(4f), (width - popupWidth - dp(4f)).coerceAtLeast(dp(4f)))
-        val bottom = key.bounds.top - dp(if (landscape) 4f else 6f)
-        // Ở chế độ Pixel dọc (đã có sẵn thanh công cụ 40dp phía trên hàng phím đầu),
-        // kẹp popup nằm gọn bên trong Canvas để không cần PopupWindow -> 0 IPC và không bao giờ che/chặn thanh nhập liệu của app.
+        // Ở chế độ thường kiểu Laban Key: popup cao gọn, gắn sát mép trên phím (giống frame j/r trong video).
+        val bottom = if (isLabanStandard && !showingAlts) {
+            key.bounds.top + dp(2f)
+        } else {
+            key.bounds.top - dp(if (landscape) 4f else 6f)
+        }
         val rawTop = bottom - popupHeight
         val top = if (heightMode.isPixelMode && !landscape && bottom >= dp(40f)) {
             max(rawTop, dp(2f))
@@ -1214,7 +1287,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     label = popupDisplayLabel(key),
                     progress = popupProgress,
                     landscapeCompact = landscape,
-                    scale = currentPopupScale(SystemClock.uptimeMillis())
+                    scale = currentPopupScale(SystemClock.uptimeMillis()),
+                    labanStyle = heightMode == KeyboardHeightMode.STANDARD && !landscape && themeMode != KeyboardThemeMode.HIGH_CONTRAST_LIGHT
                 )
             }
         } else {
@@ -1248,12 +1322,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
             canvas.scale(scale, scale, popupRect.centerX(), popupRect.bottom)
         }
 
-        fillPaint.color = palette.popupBg
-        val popupCorner = dp(if (palette.isPixelStyle) 14f else 12f)
+        val isLabanStandard = heightMode == KeyboardHeightMode.STANDARD && !isLandscape()
+        fillPaint.color = if (isLabanStandard && themeMode != KeyboardThemeMode.HIGH_CONTRAST_LIGHT) {
+            Color.parseColor("#0D0D0F")
+        } else {
+            palette.popupBg
+        }
+        val popupCorner = dp(if (isLabanStandard) 6f else if (palette.isPixelStyle) 14f else 12f)
         canvas.drawRoundRect(popupRect, popupCorner, popupCorner, fillPaint)
-        if (Color.alpha(palette.popupBorder) > 0) {
+        if (Color.alpha(palette.popupBorder) > 0 && !isLabanStandard) {
             strokePaint.color = palette.popupBorder
             strokePaint.strokeWidth = dp(if (palette.isPixelStyle) 1f else 2.5f)
+            canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
+        } else if (isLabanStandard) {
+            strokePaint.color = Color.argb(60, 255, 255, 255)
+            strokePaint.strokeWidth = dp(0.8f)
             canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
         }
 
@@ -1278,7 +1361,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             displayLabel.length >= 2 -> baseSize * 0.66f
             else -> baseSize
         }
-        popupTextPaint.typeface = if (palette.isPixelStyle) normalTypeface else boldTypeface
+        popupTextPaint.typeface = if (palette.isPixelStyle || isLabanStandard) normalTypeface else boldTypeface
         popupTextPaint.textSize = sp(adjustedSize)
         popupTextPaint.color = palette.popupText
         drawCenteredText(canvas, displayLabel, popupRect, popupTextPaint)
@@ -1294,12 +1377,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val cellWidth = dp(if (landscape) 48f else 56f)
         computePopupRect(key, showingAlts = true)
 
-        fillPaint.color = palette.popupBg
-        val popupCorner = dp(if (palette.isPixelStyle) 14f else 12f)
+        val isLabanStandard = heightMode == KeyboardHeightMode.STANDARD && !isLandscape()
+        fillPaint.color = if (isLabanStandard && themeMode != KeyboardThemeMode.HIGH_CONTRAST_LIGHT) {
+            Color.parseColor("#0D0D0F")
+        } else {
+            palette.popupBg
+        }
+        val popupCorner = dp(if (isLabanStandard) 6f else if (palette.isPixelStyle) 14f else 12f)
         canvas.drawRoundRect(popupRect, popupCorner, popupCorner, fillPaint)
-        if (Color.alpha(palette.popupBorder) > 0) {
+        if (Color.alpha(palette.popupBorder) > 0 && !isLabanStandard) {
             strokePaint.color = palette.popupBorder
             strokePaint.strokeWidth = dp(if (palette.isPixelStyle) 1f else 2.5f)
+            canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
+        } else if (isLabanStandard) {
+            strokePaint.color = Color.argb(60, 255, 255, 255)
+            strokePaint.strokeWidth = dp(0.8f)
             canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
         }
 
@@ -1364,6 +1456,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun shouldShowPopup(key: KeyItem): Boolean {
         if (key.type == KeyType.CHARACTER) return true
+        if (key.type == KeyType.GLOBE_COMMA && isShowingAlternates) return true
         // Ở chế độ Parkinson Dwell, hiển thị ô popup + vòng xoay tiến trình trên MỌI phím dùng Dwell
         // (Space, Enter, Shift, Backspace, các nút công cụ...).
         if (!heightMode.isFastNormalMode && antiTremorProcessor.mode == TouchRegistrationMode.DWELL) {
@@ -1413,7 +1506,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 if (current != null &&
                     (current.type == KeyType.CHARACTER || current.type == KeyType.SPACE || current.type == KeyType.BACKSPACE) &&
                     !isShowingAlternates &&
-                    !isSpaceCursorDragging
+                    !isSpaceLangSwiping
                 ) {
                     clearPendingRunnables()
                     recordFadingKey(current.id)
@@ -1472,7 +1565,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         if (!heightMode.isFastNormalMode) return false
         return when (key.type) {
             KeyType.CHARACTER -> key.alternates.isEmpty()
-            KeyType.BACKSPACE, KeyType.ENTER -> true
+            KeyType.BACKSPACE -> true
+            // Không commit Enter ở ACTION_DOWN để hỗ trợ nhấn giữ Enter (☺) mở Emoji.
             else -> false
         }
     }
@@ -1486,7 +1580,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
         backspaceWordDeletedOnHold = false
         backspaceFastTickCount = 0
         quickSettingsOpenedOnHold = false
-        isSpaceCursorDragging = false
+        isSpaceLangSwiping = false
+        spaceLangSwitchedInGesture = false
+        spaceLongPressFired = false
+        enterEmojiOpenedOnHold = false
         feedbackGivenOnDown = false
         downKeyAlreadyCommitted = false
         popupProgress = 0f
@@ -1499,7 +1596,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
         if (hit != null) {
             if (hit.type == KeyType.SPACE) {
                 spaceDownX = x
-                lastCursorStepX = x
             }
             if (heightMode.isFastNormalMode) {
                 triggerFeedback()
@@ -1541,22 +1637,22 @@ class KeyboardCanvasView @JvmOverloads constructor(
             return
         }
 
-        // Vuốt ngang trên phím Space để di chuyển con trỏ (chế độ gõ nhanh / Pixel).
-        if (heightMode.isFastNormalMode && current?.type == KeyType.SPACE) {
-            val stepPx = dp(12f)
-            if (!isSpaceCursorDragging && abs(x - spaceDownX) >= dp(14f)) {
-                isSpaceCursorDragging = true
-                lastCursorStepX = x
-                triggerHaptic(isLight = true)
-            }
-            if (isSpaceCursorDragging) {
-                val delta = x - lastCursorStepX
-                val steps = (delta / stepPx).toInt()
-                if (steps != 0) {
-                    lastCursorStepX += steps * stepPx
-                    actionListener?.onCursorMove(steps)
-                    triggerHaptic(isLight = true)
+        // Ấn giữ & vuốt ngang trái/phải trên phím Space để chuyển đổi ngôn ngữ (Vi ↔ En).
+        if (current?.type == KeyType.SPACE) {
+            val deltaX = x - spaceDownX
+            val thresholdPx = dp(36f)
+            if (abs(deltaX) >= thresholdPx) {
+                if (!isSpaceLangSwiping) {
+                    isSpaceLangSwiping = true
                 }
+                if (!spaceLangSwitchedInGesture) {
+                    spaceLangSwitchedInGesture = true
+                    spaceDownX = x
+                    triggerHaptic(isLight = true)
+                    actionListener?.onToggleTelex()
+                }
+            } else if (abs(deltaX) <= dp(12f)) {
+                spaceLangSwitchedInGesture = false
             }
             return
         }
@@ -1583,8 +1679,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
             if (hit != null) {
                 if (hit.type == KeyType.SPACE) {
                     spaceDownX = x
-                    lastCursorStepX = x
-                    isSpaceCursorDragging = false
+                    isSpaceLangSwiping = false
+                    spaceLangSwitchedInGesture = false
+                    spaceLongPressFired = false
                 }
                 scheduleLongPressFor(hit)
             }
@@ -1601,7 +1698,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val wordDeleted = backspaceWordDeletedOnHold
         val fastTicks = backspaceFastTickCount
         val openedSettings = quickSettingsOpenedOnHold
-        val wasSpaceDragging = isSpaceCursorDragging
+        val wasSpaceDragging = isSpaceLangSwiping || spaceLongPressFired
+        val openedEmojiOnEnter = enterEmojiOpenedOnHold
         val needFeedback = !feedbackGivenOnDown
         val alreadyCommitted = downKeyAlreadyCommitted
 
@@ -1612,13 +1710,16 @@ class KeyboardCanvasView @JvmOverloads constructor(
         backspaceWordDeletedOnHold = false
         backspaceFastTickCount = 0
         quickSettingsOpenedOnHold = false
-        isSpaceCursorDragging = false
+        isSpaceLangSwiping = false
+        spaceLangSwitchedInGesture = false
+        spaceLongPressFired = false
+        enterEmojiOpenedOnHold = false
         feedbackGivenOnDown = false
         downKeyAlreadyCommitted = false
 
         if (key != null) {
             recordFadingKey(key.id)
-            if (openedSettings || wasSpaceDragging) {
+            if (openedSettings || wasSpaceDragging || openedEmojiOnEnter) {
                 hideFloatingPopupContent()
             } else if (alreadyCommitted) {
                 // Đã xuất ngay lúc ACTION_DOWN (0ms), chỉ giữ nhẹ popup thoáng qua rồi tắt.
@@ -1631,17 +1732,27 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 }
             } else if (showingAlts && key.alternates.isNotEmpty()) {
                 hideFloatingPopupContent()
-                val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
-                if (needFeedback) triggerFeedback()
-                if (chosen.length == 1) {
-                    actionListener?.onCharKey(chosen[0])
-                    lastKeyWasWordChar = chosen[0].isLetterOrDigit()
+                if (key.type == KeyType.GLOBE_COMMA) {
+                    if (needFeedback) triggerFeedback()
+                    when (altIndex.coerceIn(0, key.alternates.lastIndex)) {
+                        0 -> actionListener?.onShowInputMethodPicker()
+                        1 -> actionListener?.onToggleTelex()
+                        else -> actionListener?.onOpenSettings()
+                    }
+                    if (!heightMode.isPixelMode) hideQuickSettings()
                 } else {
-                    actionListener?.onDirectText(chosen)
-                    lastKeyWasWordChar = false
+                    val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
+                    if (needFeedback) triggerFeedback()
+                    if (chosen.length == 1) {
+                        actionListener?.onCharKey(chosen[0])
+                        lastKeyWasWordChar = chosen[0].isLetterOrDigit()
+                    } else {
+                        actionListener?.onDirectText(chosen)
+                        lastKeyWasWordChar = false
+                    }
+                    consumeSingleShiftIfNeeded()
+                    if (!heightMode.isPixelMode) hideQuickSettings()
                 }
-                consumeSingleShiftIfNeeded()
-                if (!heightMode.isPixelMode) hideQuickSettings()
             } else if (key.type == KeyType.BACKSPACE && (wordDeleted || fastTicks > 0)) {
                 hideFloatingPopupContent()
             } else {
@@ -1681,7 +1792,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 backspaceWordDeletedOnHold = false
                 backspaceFastTickCount = 0
                 quickSettingsOpenedOnHold = false
-                isSpaceCursorDragging = false
+                isSpaceLangSwiping = false
+                spaceLangSwitchedInGesture = false
+                spaceLongPressFired = false
+                enterEmojiOpenedOnHold = false
                 feedbackGivenOnDown = false
                 downKeyAlreadyCommitted = false
                 parkinsonDwellLocked = false
@@ -1728,6 +1842,25 @@ class KeyboardCanvasView @JvmOverloads constructor(
                         invalidate()
                     }
                     return true
+                }
+                // Vuốt ngang trên phím Space để đổi ngôn ngữ Vi ↔ En ngay cả ở chế độ Parkinson.
+                if (current?.type == KeyType.SPACE &&
+                    antiTremorProcessor.mode == TouchRegistrationMode.RELEASE_TO_REGISTER &&
+                    !parkinsonDwellLocked
+                ) {
+                    val dx = x - halfSwooshStartX
+                    val dy = y - halfSwooshStartY
+                    if (abs(dx) >= dp(52f) && abs(dx) > abs(dy) * 1.6f && !spaceLangSwitchedInGesture) {
+                        spaceLangSwitchedInGesture = true
+                        isSpaceLangSwiping = true
+                        clearPendingRunnables()
+                        antiTremorProcessor.onCancel(timeMs)
+                        resetParkinsonGestureFields()
+                        hideFloatingPopupContent()
+                        triggerHaptic(isLight = true)
+                        actionListener?.onToggleTelex()
+                        return true
+                    }
                 }
                 // Vuốt ngang (Swoosh) trên chế độ Half-QWERTY (Release-to-Register) để đổi nửa trái/phải.
                 if (heightMode.isHalfQwertyMode &&
@@ -1781,16 +1914,24 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     antiTremorProcessor.onCancel(timeMs)
                     resetParkinsonGestureFields()
                     hideFloatingPopupContent()
-                    val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
                     triggerFeedback()
-                    if (chosen.length == 1) {
-                        actionListener?.onCharKey(chosen[0])
-                        lastKeyWasWordChar = chosen[0].isLetterOrDigit()
+                    if (key.type == KeyType.GLOBE_COMMA) {
+                        when (altIndex.coerceIn(0, key.alternates.lastIndex)) {
+                            0 -> actionListener?.onShowInputMethodPicker()
+                            1 -> actionListener?.onToggleTelex()
+                            else -> actionListener?.onOpenSettings()
+                        }
                     } else {
-                        actionListener?.onDirectText(chosen)
-                        lastKeyWasWordChar = false
+                        val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
+                        if (chosen.length == 1) {
+                            actionListener?.onCharKey(chosen[0])
+                            lastKeyWasWordChar = chosen[0].isLetterOrDigit()
+                        } else {
+                            actionListener?.onDirectText(chosen)
+                            lastKeyWasWordChar = false
+                        }
+                        consumeSingleShiftIfNeeded()
                     }
-                    consumeSingleShiftIfNeeded()
                     if (!heightMode.isPixelMode) hideQuickSettings()
                     invalidate()
                     return true
@@ -1892,7 +2033,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
         backspaceWordDeletedOnHold = false
         backspaceFastTickCount = 0
         quickSettingsOpenedOnHold = false
-        isSpaceCursorDragging = false
+        isSpaceLangSwiping = false
+        spaceLangSwitchedInGesture = false
+        spaceLongPressFired = false
+        enterEmojiOpenedOnHold = false
         feedbackGivenOnDown = false
         downKeyAlreadyCommitted = false
         parkinsonDwellLocked = false
@@ -1925,7 +2069,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
         backspaceWordDeletedOnHold = false
         backspaceFastTickCount = 0
         quickSettingsOpenedOnHold = false
-        isSpaceCursorDragging = false
+        isSpaceLangSwiping = false
+        spaceLangSwitchedInGesture = false
+        spaceLongPressFired = false
+        enterEmojiOpenedOnHold = false
         feedbackGivenOnDown = false
         downKeyAlreadyCommitted = false
         parkinsonDwellLocked = false
@@ -1938,11 +2085,17 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val fast = heightMode.isFastNormalMode
         val isDwellMode = !fast && antiTremorProcessor.mode == TouchRegistrationMode.DWELL
         when {
-            !isDwellMode && hit.type == KeyType.CHARACTER && hit.alternates.isNotEmpty() -> {
+            !isDwellMode && (hit.type == KeyType.CHARACTER || hit.type == KeyType.GLOBE_COMMA) && hit.alternates.isNotEmpty() -> {
                 mainHandler.postDelayed(
                     altPopupRunnable,
                     if (fast) FAST_LONG_PRESS_ALT_MS else LONG_PRESS_ALT_MS
                 )
+            }
+            fast && hit.type == KeyType.SPACE -> {
+                mainHandler.postDelayed(spaceHoldRunnable, FAST_SPACE_HOLD_MS)
+            }
+            fast && hit.type == KeyType.ENTER -> {
+                mainHandler.postDelayed(enterEmojiLongPressRunnable, FAST_LONG_PRESS_ENTER_EMOJI_MS)
             }
             !isDwellMode && hit.type == KeyType.BACKSPACE && (fast || parkinsonBackspaceRepeatEnabled) -> {
                 mainHandler.postDelayed(
@@ -1963,6 +2116,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private fun clearPendingRunnables() {
         mainHandler.removeCallbacks(dwellTickRunnable)
         mainHandler.removeCallbacks(altPopupRunnable)
+        mainHandler.removeCallbacks(spaceHoldRunnable)
+        mainHandler.removeCallbacks(enterEmojiLongPressRunnable)
         mainHandler.removeCallbacks(backspaceRepeatRunnable)
         mainHandler.removeCallbacks(quickSettingsLongPressRunnable)
     }
@@ -2055,6 +2210,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 if (!keepToolbar) setQuickSettingsVisible(false)
                 setKeyboardMode(KeyboardMode.SYMBOLS)
                 return
+            }
+            KeyType.MODE_SYMBOLS_PAGE2 -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                setKeyboardMode(KeyboardMode.SYMBOLS_PAGE2)
+                return
+            }
+            KeyType.MODE_NUMPAD -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                setKeyboardMode(KeyboardMode.NUMPAD)
+                return
+            }
+            KeyType.GLOBE_COMMA -> {
+                listener.onCharKey(',')
+                lastKeyWasWordChar = false
+                lastSpaceTapMs = 0L
             }
             KeyType.MODE_LETTERS -> {
                 if (!keepToolbar) setQuickSettingsVisible(false)
@@ -2251,6 +2421,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         // Thông số chế độ gõ nhanh cực tốc chuẩn Google Pixel (STANDARD / PIXEL)
         private const val FAST_LONG_PRESS_ALT_MS = 210L
         private const val FAST_LONG_PRESS_SETTINGS_MS = 280L
+        private const val FAST_SPACE_HOLD_MS = 280L
+        private const val FAST_LONG_PRESS_ENTER_EMOJI_MS = 280L
         private const val FAST_BACKSPACE_INITIAL_DELAY_MS = 220L
         private const val FAST_BACKSPACE_CHAR_INTERVAL_MS = 32L
         private const val FAST_BACKSPACE_WORD_INTERVAL_MS = 100L

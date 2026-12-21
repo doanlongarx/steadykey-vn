@@ -644,7 +644,7 @@ class SetupActivity : AppCompatActivity() {
             subtitle = when (prefs.keyboardHeightMode) {
                 KeyboardHeightMode.LARGE -> "Parkinson (58dp)"
                 KeyboardHeightMode.HALF_QWERTY -> "Parkinson 1/2 (siêu to)"
-                KeyboardHeightMode.STANDARD -> "Thông thường (47dp)"
+                KeyboardHeightMode.STANDARD -> "Kiểu Laban (40dp)"
                 KeyboardHeightMode.PIXEL -> "Pixel / Gboard"
             }
         )

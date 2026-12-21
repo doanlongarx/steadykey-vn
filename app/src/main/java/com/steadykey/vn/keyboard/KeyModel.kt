@@ -9,7 +9,10 @@ enum class KeyType {
     SPACE,
     ENTER,
     MODE_SYMBOLS,
+    MODE_SYMBOLS_PAGE2,
+    MODE_NUMPAD,
     MODE_LETTERS,
+    GLOBE_COMMA,
     EMOJI,
     HALF_SWITCH,
     TOOLBAR_VN_EN,
@@ -27,7 +30,9 @@ enum class ShiftState {
 
 enum class KeyboardMode {
     LETTERS,
-    SYMBOLS
+    SYMBOLS,
+    SYMBOLS_PAGE2,
+    NUMPAD
 }
 
 data class KeyItem(
@@ -57,6 +62,7 @@ interface KeyboardActionListener {
     fun onCycleTransparency()
     fun onOpenSettings()
     fun onOpenEmojiPicker() {}
+    fun onShowInputMethodPicker() {}
     fun onCursorMove(steps: Int) {}
     fun onDoubleSpacePeriod() {}
 }

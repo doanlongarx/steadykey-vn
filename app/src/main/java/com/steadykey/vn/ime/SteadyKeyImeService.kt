@@ -256,7 +256,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         val view = keyboardView ?: return
         val typeClass = inputType and InputType.TYPE_MASK_CLASS
         if (typeClass == InputType.TYPE_CLASS_NUMBER || typeClass == InputType.TYPE_CLASS_PHONE) {
-            view.setKeyboardMode(KeyboardMode.SYMBOLS)
+            view.setKeyboardMode(KeyboardMode.NUMPAD)
         } else {
             view.setKeyboardMode(KeyboardMode.LETTERS)
         }
@@ -614,15 +614,19 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onOpenEmojiPicker() {
-        if (!prefs.keyboardHeightMode.isFastNormalMode) return
         if (!isLandscapeStagingActive()) {
             inputBridge.finishComposing(currentInputConnection)
         }
         showEmojiPicker(!isEmojiPickerVisible)
     }
 
+    override fun onShowInputMethodPicker() {
+        val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+        imm?.showInputMethodPicker()
+    }
+
     private fun showEmojiPicker(show: Boolean) {
-        isEmojiPickerVisible = show && prefs.keyboardHeightMode.isFastNormalMode
+        isEmojiPickerVisible = show
         val kv = keyboardView
         val ep = emojiPanelView
         rootInputView?.clipChildren = isEmojiPickerVisible

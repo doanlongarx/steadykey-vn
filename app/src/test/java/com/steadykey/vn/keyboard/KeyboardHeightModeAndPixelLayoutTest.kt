@@ -120,9 +120,9 @@ class KeyboardHeightModeAndPixelLayoutTest {
         val row3 = built.keyRows[2]
         assertEquals(row3.first().weight, row3.last().weight, 0.001f)
 
-        // Row 4 Spacebar has Vietnamese label and Enter is symmetric with ?123
+        // Row 4 Spacebar has compact language label ("Vi") and Enter is symmetric with ?123
         val row4 = built.keyRows[3]
-        assertEquals("Tiếng Việt", row4[2].label)
+        assertEquals("Vi", row4[2].label)
         assertEquals(row4.first().weight, row4.last().weight, 0.001f)
     }
 
@@ -209,5 +209,82 @@ class KeyboardHeightModeAndPixelLayoutTest {
 
         assertTrue(built.toolbarItems.isEmpty())
         assertTrue(built.keyRows[0].all { it.subLabel.isEmpty() })
+    }
+
+    @Test
+    fun testFullSymbolsPagesNumpadAndLabanStandardLayout() {
+        val metrics = KeyboardLayoutSpec.LayoutMetrics(
+            toolbarHeightPx = 126f,
+            topPaddingPx = 18f,
+            vietRowHeightPx = 108f,
+            keyRowHeightPx = 120f,
+            gapPx = 16.5f,
+            sidePaddingPx = 9f,
+            bottomPaddingPx = 18f,
+            backspaceExtraGapPx = 0f
+        )
+
+        val laban = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "Tìm",
+            metrics = metrics,
+            isStandardLabanMode = true
+        )
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"), laban.keyRows[0].map { it.subLabel })
+        assertEquals(KeyType.GLOBE_COMMA, laban.keyRows[3][1].type)
+        assertEquals("Vi", laban.keyRows[3][2].label)
+        assertEquals("☺", laban.keyRows[3].last().subLabel)
+
+        val sym1 = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.SYMBOLS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = false,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            isStandardLabanMode = true
+        )
+        assertEquals(10, sym1.keyRows[1].size)
+        assertEquals("/", sym1.keyRows[1].last().label)
+        assertEquals(KeyType.MODE_SYMBOLS_PAGE2, sym1.keyRows[2].first().type)
+        assertTrue(sym1.keyRows[3].any { it.type == KeyType.MODE_NUMPAD })
+        assertEquals("En", sym1.keyRows[3][3].label)
+
+        val sym2 = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.SYMBOLS_PAGE2,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            isStandardLabanMode = true
+        )
+        assertEquals(listOf("~", "`", "|", "•", "√", "π", "÷", "×", "¶", "△"), sym2.keyRows[0].map { it.label })
+        assertEquals(listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "…"), sym2.keyRows[1].map { it.label })
+        assertEquals(KeyType.MODE_SYMBOLS, sym2.keyRows[2].first().type)
+
+        val numpad = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.NUMPAD,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            isStandardLabanMode = true
+        )
+        assertEquals(listOf("1", "2", "3", "-"), numpad.keyRows[0].map { it.label })
+        assertEquals(listOf("4", "5", "6", "+"), numpad.keyRows[1].map { it.label })
+        assertEquals(listOf("7", "8", "9", "⌫"), numpad.keyRows[2].map { it.label })
     }
 }

@@ -36,6 +36,7 @@ class KeyPopupOverlayView(context: Context) : View(context) {
     private var isShowingAlts: Boolean = false
     private var popupProgress: Float = 0f
     private var isLandscapeCompact: Boolean = false
+    private var useLabanStyle: Boolean = false
 
     // Pre-allocated objects: không cấp phát trong onDraw().
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -66,7 +67,8 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         label: String,
         progress: Float,
         landscapeCompact: Boolean,
-        scale: Float = 1f
+        scale: Float = 1f,
+        labanStyle: Boolean = false
     ) {
         this.hasPopup = true
         this.popupLeft = left
@@ -79,6 +81,7 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         this.popupProgress = progress.coerceIn(0f, 1f)
         this.isShowingAlts = false
         this.isLandscapeCompact = landscapeCompact
+        this.useLabanStyle = labanStyle
         invalidate()
     }
 
@@ -103,6 +106,7 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         this.selectedAltIndex = selectedIndex.coerceIn(0, (alternates.size - 1).coerceAtLeast(0))
         this.isShowingAlts = true
         this.isLandscapeCompact = landscapeCompact
+        this.useLabanStyle = false
         invalidate()
     }
 
@@ -119,7 +123,9 @@ class KeyPopupOverlayView(context: Context) : View(context) {
 
         val strokeW = dp(if (palette.isPixelStyle) 1f else 2.2f)
         val inset = strokeW / 2f
-        val corner = dp(if (palette.isPixelStyle) 14f else 12f)
+        // Ở chế độ thường kiểu Laban: popup gọn gàng màu đen nhám như video (khi không trong suốt).
+        val bgColor = if (useLabanStyle) Color.parseColor("#0D0D0F") else palette.popupBg
+        val corner = dp(if (useLabanStyle) 6f else if (palette.isPixelStyle) 14f else 12f)
         bgRect.set(
             popupLeft + inset,
             popupTop + inset,
@@ -133,14 +139,18 @@ class KeyPopupOverlayView(context: Context) : View(context) {
             canvas.scale(popupScale, popupScale, bgRect.centerX(), bgRect.bottom)
         }
 
-        fillPaint.color = palette.popupBg
+        fillPaint.color = bgColor
         canvas.drawRoundRect(bgRect, corner, corner, fillPaint)
-        if (Color.alpha(palette.popupBorder) > 0) {
+        if (useLabanStyle) {
+            strokePaint.color = Color.argb(60, 255, 255, 255)
+            strokePaint.strokeWidth = dp(0.8f)
+            canvas.drawRoundRect(bgRect, corner, corner, strokePaint)
+        } else if (Color.alpha(palette.popupBorder) > 0) {
             strokePaint.color = palette.popupBorder
             strokePaint.strokeWidth = strokeW
             canvas.drawRoundRect(bgRect, corner, corner, strokePaint)
         }
-        textPaint.typeface = if (palette.isPixelStyle) normalTypeface else boldTypeface
+        textPaint.typeface = if (palette.isPixelStyle || useLabanStyle) normalTypeface else boldTypeface
 
         if (isShowingAlts && alternates.isNotEmpty()) {
             val count = alternates.size
