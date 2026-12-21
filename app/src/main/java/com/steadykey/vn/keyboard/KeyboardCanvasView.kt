@@ -101,6 +101,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var downTouchX: Float = 0f
     private var downTouchY: Float = 0f
     private var feedbackGivenOnDown: Boolean = false
+    private var downKeyAlreadyCommitted: Boolean = false
     private var isShowingAlternates: Boolean = false
     private var selectedAlternateIndex: Int = 0
     private var popupProgress: Float = 0f
@@ -1220,13 +1221,15 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
                 // Multi-touch rollover: gõ nhanh 2 ngón không bị nuốt chữ (kể cả khi chuyển sang Backspace/Enter/Emoji).
                 if (current != null &&
-                    (current.type == KeyType.CHARACTER || current.type == KeyType.SPACE) &&
+                    (current.type == KeyType.CHARACTER || current.type == KeyType.SPACE || current.type == KeyType.BACKSPACE) &&
                     !isShowingAlternates &&
                     !isSpaceCursorDragging
                 ) {
                     clearPendingRunnables()
                     recordFadingKey(current.id)
-                    activateKey(current, fromAccessibility = false, playFeedback = !feedbackGivenOnDown)
+                    if (!downKeyAlreadyCommitted && !backspaceWordDeletedOnHold && backspaceFastTickCount == 0) {
+                        activateKey(current, fromAccessibility = false, playFeedback = !feedbackGivenOnDown)
+                    }
                     activePointerId = newId
                     handlePointerDown(newX, newY, fromRollover = true)
                 }
@@ -1275,6 +1278,15 @@ class KeyboardCanvasView @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
+    private fun canCommitImmediatelyOnDown(key: KeyItem): Boolean {
+        if (!heightMode.isFastNormalMode) return false
+        return when (key.type) {
+            KeyType.CHARACTER -> key.alternates.isEmpty()
+            KeyType.BACKSPACE, KeyType.ENTER -> true
+            else -> false
+        }
+    }
+
     private fun handlePointerDown(x: Float, y: Float, fromRollover: Boolean = false) {
         clearPendingRunnables()
         mainHandler.removeCallbacks(popupLingerRunnable)
@@ -1286,6 +1298,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         quickSettingsOpenedOnHold = false
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
+        downKeyAlreadyCommitted = false
         popupProgress = 0f
         downTouchX = x
         downTouchY = y
@@ -1302,9 +1315,18 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 triggerFeedback()
                 feedbackGivenOnDown = true
             }
-            scheduleLongPressFor(hit)
+            if (canCommitImmediatelyOnDown(hit)) {
+                // Xuất ký tự/xóa/Enter ngay lập tức ở ACTION_DOWN (độ trễ 0ms như bàn phím nhanh nhất).
+                downKeyAlreadyCommitted = true
+                activateKey(hit, fromAccessibility = false, playFeedback = false)
+                if (hit.type == KeyType.BACKSPACE) {
+                    scheduleLongPressFor(hit)
+                }
+            } else {
+                scheduleLongPressFor(hit)
+            }
         }
-        if (fromRollover && activeKey?.type == KeyType.CHARACTER && shiftState == ShiftState.SHIFTED) {
+        if (fromRollover && activeKey?.type == KeyType.CHARACTER && !downKeyAlreadyCommitted && shiftState == ShiftState.SHIFTED) {
             val upperHit = findItemForTouch(x, y)
             if (upperHit != null) {
                 activeKey = upperHit
@@ -1349,8 +1371,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
             return
         }
 
-        // Chế độ gõ nhanh: giữ khóa phím khi ngón chỉ lắc nhẹ (< 18dp) để không bị nhảy nhầm phím lúc gõ nhanh.
+        // Chế độ gõ nhanh: giữ khóa phím khi ngón đã xuất ngay ở ACTION_DOWN hoặc chỉ lắc nhẹ (< 18dp).
         if (heightMode.isFastNormalMode && current != null) {
+            if (downKeyAlreadyCommitted) {
+                return
+            }
             val dx = x - downTouchX
             val dy = y - downTouchY
             if (dx * dx + dy * dy < dp(18f) * dp(18f)) {
@@ -1388,6 +1413,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val openedSettings = quickSettingsOpenedOnHold
         val wasSpaceDragging = isSpaceCursorDragging
         val needFeedback = !feedbackGivenOnDown
+        val alreadyCommitted = downKeyAlreadyCommitted
 
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
@@ -1398,11 +1424,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
         quickSettingsOpenedOnHold = false
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
+        downKeyAlreadyCommitted = false
 
         if (key != null) {
             recordFadingKey(key.id)
             if (openedSettings || wasSpaceDragging) {
                 hideFloatingPopupContent()
+            } else if (alreadyCommitted) {
+                // Đã xuất ngay lúc ACTION_DOWN (0ms), chỉ giữ nhẹ popup thoáng qua rồi tắt.
+                if (heightMode.isFastNormalMode && shouldShowPopup(key)) {
+                    lingeringKey = key
+                    mainHandler.removeCallbacks(popupLingerRunnable)
+                    mainHandler.postDelayed(popupLingerRunnable, POPUP_LINGER_MS)
+                } else {
+                    hideFloatingPopupContent()
+                }
             } else if (showingAlts && key.alternates.isNotEmpty()) {
                 hideFloatingPopupContent()
                 val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
@@ -1456,6 +1492,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         quickSettingsOpenedOnHold = false
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
+        downKeyAlreadyCommitted = false
         hideFloatingPopupContent()
         invalidate()
     }
@@ -1708,18 +1745,18 @@ class KeyboardCanvasView @JvmOverloads constructor(
         private const val BACKSPACE_REPEAT_INTERVAL_MS = 320L
         private const val DOUBLE_TAP_CAPS_MS = 500L
 
-        // Thông số chế độ gõ nhanh chuẩn Google Pixel (STANDARD / PIXEL)
-        private const val FAST_LONG_PRESS_ALT_MS = 250L
-        private const val FAST_LONG_PRESS_SETTINGS_MS = 320L
-        private const val FAST_BACKSPACE_INITIAL_DELAY_MS = 300L
-        private const val FAST_BACKSPACE_CHAR_INTERVAL_MS = 45L
-        private const val FAST_BACKSPACE_WORD_INTERVAL_MS = 140L
+        // Thông số chế độ gõ nhanh cực tốc chuẩn Google Pixel (STANDARD / PIXEL)
+        private const val FAST_LONG_PRESS_ALT_MS = 210L
+        private const val FAST_LONG_PRESS_SETTINGS_MS = 280L
+        private const val FAST_BACKSPACE_INITIAL_DELAY_MS = 220L
+        private const val FAST_BACKSPACE_CHAR_INTERVAL_MS = 32L
+        private const val FAST_BACKSPACE_WORD_INTERVAL_MS = 100L
         private const val FAST_BACKSPACE_CHAR_TICKS = 10
-        private const val FAST_DOUBLE_TAP_CAPS_MS = 300L
-        private const val DOUBLE_SPACE_PERIOD_MS = 320L
+        private const val FAST_DOUBLE_TAP_CAPS_MS = 280L
+        private const val DOUBLE_SPACE_PERIOD_MS = 300L
         private const val FADE_SLOTS = 8
-        private const val KEY_FADE_DURATION_MS = 95L
-        private const val POPUP_SCALE_DURATION_MS = 50L
-        private const val POPUP_LINGER_MS = 35L
+        private const val KEY_FADE_DURATION_MS = 65L
+        private const val POPUP_SCALE_DURATION_MS = 32L
+        private const val POPUP_LINGER_MS = 22L
     }
 }

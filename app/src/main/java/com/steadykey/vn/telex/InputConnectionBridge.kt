@@ -45,13 +45,17 @@ class InputConnectionBridge(
         }
 
         val result = engine.inputChar(ch)
-        if (result.committedText.isNotEmpty()) {
+        val hasCommitted = result.committedText.isNotEmpty()
+        val hasComposing = result.composingText.isNotEmpty()
+        if (hasCommitted && hasComposing) {
+            ic.beginBatchEdit()
             ic.commitText(result.committedText, 1)
-        }
-        if (result.composingText.isNotEmpty()) {
             ic.setComposingText(result.composingText, 1)
-        } else if (result.committedText.isNotEmpty()) {
-            ic.finishComposingText()
+            ic.endBatchEdit()
+        } else if (hasCommitted) {
+            ic.commitText(result.committedText, 1)
+        } else if (hasComposing) {
+            ic.setComposingText(result.composingText, 1)
         }
     }
 
