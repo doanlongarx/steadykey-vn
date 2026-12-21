@@ -12,13 +12,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.steadykey.vn.storage.KeyboardThemeMode
 
 /**
  * Bảng chọn icon / mặt cười / biểu cảm chữ (Kaomoji) theo phong cách Laban Key.
- * Sử dụng View thuần (không Jetpack Compose) và đồng bộ màu/trong suốt với [KeyboardPalette].
+ * - Thanh danh mục icon luôn ghim cố định ở trên (có nền tách biệt + đường kẻ mảnh).
+ * - Lưới icon dùng [EmojiGridCanvasView] thuần Canvas có `clipRect`, cuộn mượt và bắt chạm tức thì,
+ *   tuyệt đối không bao giờ trượt đè che mất thanh danh mục hay thanh điều khiển đáy.
  */
 class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
 
@@ -37,12 +40,14 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
 
     private var palette: KeyboardPalette = KeyboardPalette.from(KeyboardThemeMode.HIGH_CONTRAST_DARK)
     private var selectedCategory: EmojiData.Category = EmojiData.Category.SMILEYS
-    private var panelHeightPx: Int = dp(260)
+    private var panelHeightPx: Int = dp(285)
+    private var bottomInsetPx: Int = 0
 
     private val tabBar: LinearLayout
+    private val topDivider: View
+    private val bottomDivider: View
     private val tabViews = mutableListOf<Pair<EmojiData.Category, TextView>>()
-    private val scrollView: ScrollView
-    private val gridContainer: LinearLayout
+    private val emojiGrid: EmojiGridCanvasView
     private val bottomBar: LinearLayout
     private val abcButton: TextView
     private val symButton: TextView
@@ -68,18 +73,29 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
-        clipChildren = false
-        clipToPadding = false
+        clipChildren = true
+        clipToPadding = true
 
-        // 1. Thanh tab danh mục phía trên (giống Laban Key: Gần đây, Mặt cười, Kaomoji, Cử chỉ, Tim, Động vật, Đồ ăn, Hoạt động).
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            if (bottomInsetPx != navBars.bottom) {
+                bottomInsetPx = navBars.bottom
+                bottomBar.setPadding(dp(6), dp(5), dp(6), dp(6) + bottomInsetPx)
+                requestLayout()
+            }
+            insets
+        }
+
+        // 1. Thanh tab danh mục icon cố định phía trên (nhạy ngay lúc chạm).
         tabBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            elevation = dp(2).toFloat()
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(40)
+                dp(44)
             )
-            setPadding(dp(4), dp(2), dp(4), dp(2))
+            setPadding(dp(4), dp(3), dp(4), dp(3))
         }
         for (cat in EmojiData.Category.entries) {
             val tab = TextView(context).apply {
@@ -88,45 +104,53 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, if (cat.isWideText) 12.5f else 19f)
                 typeface = if (cat.isWideText) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 contentDescription = cat.title
-                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, if (cat.isWideText) 1.2f else 1f)
-                setOnClickListener {
-                    listener?.playKeyFeedback(isLight = true)
-                    selectCategory(cat)
+                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, if (cat.isWideText) 1.25f else 1f)
+                setOnTouchListener { _, event ->
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        listener?.playKeyFeedback(isLight = true)
+                        selectCategory(cat)
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
             tabViews.add(cat to tab)
             tabBar.addView(tab)
         }
 
-        // 2. Lưới cuộn chứa Emoji hoặc Kaomoji.
-        gridContainer = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(6))
+        topDivider = View(context).apply {
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
         }
-        scrollView = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = true
+
+        // 2. Lưới icon thuần Canvas cắt chặt trong khung riêng.
+        emojiGrid = EmojiGridCanvasView(context).apply {
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            addView(
-                gridContainer,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
+            onTouchFeedback = { isLight ->
+                listener?.playKeyFeedback(isLight)
+            }
+            onEmojiTap = { value ->
+                listener?.onEmojiSelected(value)
+            }
         }
 
-        // 3. Thanh điều khiển đáy giống Laban Key: ABC | ?123 | Cách | ⌫
+        bottomDivider = View(context).apply {
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        }
+
+        // 3. Thanh điều khiển đáy kiểu Laban Key: ABC | ?123 | Khoảng trắng | ⌫
         bottomBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(4), dp(6), dp(6))
+            elevation = dp(2).toFloat()
+            setPadding(dp(6), dp(5), dp(6), dp(6))
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(46)
+                dp(48)
             )
         }
 
@@ -176,14 +200,17 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
         bottomBar.addView(backspaceButton)
 
         addView(tabBar)
-        addView(scrollView)
+        addView(topDivider)
+        addView(emojiGrid)
+        addView(bottomDivider)
         addView(bottomBar)
 
-        renderGrid()
+        renderGrid(resetScroll = true)
     }
 
-    fun setTargetHeight(heightPx: Int) {
-        val target = heightPx.coerceAtLeast(dp(190))
+    fun setTargetHeight(heightPx: Int, isLandscape: Boolean = false) {
+        val minComfortable = dp(if (isLandscape) 185 else 275) + bottomInsetPx
+        val target = heightPx.coerceAtLeast(minComfortable)
         if (panelHeightPx != target) {
             panelHeightPx = target
             val lp = layoutParams
@@ -196,6 +223,9 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val bottomExtra = bottomInsetPx
+        val barHeight = dp(48) + bottomExtra
+        bottomBar.layoutParams.height = barHeight
         val exactHeight = MeasureSpec.makeMeasureSpec(panelHeightPx, MeasureSpec.EXACTLY)
         super.onMeasure(widthMeasureSpec, exactHeight)
     }
@@ -204,17 +234,41 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
         this.palette = newPalette
         setBackgroundColor(newPalette.background)
 
-        val tabBg = if (Color.alpha(newPalette.toolbarBg) > 0) newPalette.toolbarBg else Color.TRANSPARENT
-        tabBar.setBackgroundColor(tabBg)
+        // Giữ nền thanh tab & thanh đáy luôn đủ độ mờ để danh mục icon không bị chìm vào nền app.
+        val chromeAlpha = Color.alpha(newPalette.toolbarBg).coerceAtLeast(165)
+        val chromeColor = Color.argb(
+            chromeAlpha,
+            Color.red(newPalette.toolbarBg),
+            Color.green(newPalette.toolbarBg),
+            Color.blue(newPalette.toolbarBg)
+        )
+        tabBar.setBackgroundColor(chromeColor)
+        bottomBar.setBackgroundColor(chromeColor)
+
+        val dividerColor = Color.argb(
+            48,
+            Color.red(newPalette.keyText),
+            Color.green(newPalette.keyText),
+            Color.blue(newPalette.keyText)
+        )
+        topDivider.setBackgroundColor(dividerColor)
+        bottomDivider.setBackgroundColor(dividerColor)
+
         refreshTabStyles()
 
-        val actionCorner = if (newPalette.isPebbleStyle) dp(20).toFloat() else if (newPalette.isPixelStyle) dp(18).toFloat() else dp(10).toFloat()
+        val actionCorner = if (newPalette.isPebbleStyle) {
+            dp(20).toFloat()
+        } else if (newPalette.isPixelStyle) {
+            dp(18).toFloat()
+        } else {
+            dp(10).toFloat()
+        }
         styleBottomButton(abcButton, newPalette.actionKeyBg, newPalette.actionKeyText, newPalette.keyBorder, actionCorner)
         styleBottomButton(symButton, newPalette.actionKeyBg, newPalette.actionKeyText, newPalette.keyBorder, actionCorner)
         styleBottomButton(spaceButton, newPalette.keyBg, newPalette.keyText, newPalette.keyBorder, actionCorner)
         styleBottomButton(backspaceButton, newPalette.backspaceBg, newPalette.backspaceText, newPalette.backspaceBorder, actionCorner)
 
-        renderGrid()
+        emojiGrid.applyPalette(newPalette)
     }
 
     fun openDefault() {
@@ -225,26 +279,26 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
             EmojiData.Category.SMILEYS
         }
         refreshTabStyles()
-        renderGrid()
+        renderGrid(resetScroll = true)
     }
 
     private fun selectCategory(cat: EmojiData.Category) {
+        if (selectedCategory == cat) return
         selectedCategory = cat
         refreshTabStyles()
-        renderGrid()
-        scrollView.scrollTo(0, 0)
+        renderGrid(resetScroll = true)
     }
 
     private fun refreshTabStyles() {
         for ((cat, tv) in tabViews) {
             val isSelected = cat == selectedCategory
-            tv.alpha = if (isSelected) 1f else 0.52f
+            tv.alpha = if (isSelected) 1f else 0.58f
             tv.setTextColor(if (isSelected) palette.keyText else palette.subLabelColor)
             if (isSelected) {
                 tv.background = GradientDrawable().apply {
                     setColor(
                         Color.argb(
-                            55,
+                            92,
                             Color.red(palette.enterBg),
                             Color.green(palette.enterBg),
                             Color.blue(palette.enterBg)
@@ -258,69 +312,14 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun renderGrid() {
-        gridContainer.removeAllViews()
+    private fun renderGrid(resetScroll: Boolean) {
         val items = if (selectedCategory == EmojiData.Category.RECENT) {
             val saved = listener?.getRecentEmojis().orEmpty()
             saved.ifEmpty { EmojiData.DEFAULT_RECENTS }
         } else {
             selectedCategory.items
         }
-
-        val isWide = selectedCategory.isWideText
-        val cols = if (isWide) 3 else 7
-        val rowHeight = dp(if (isWide) 42 else 44)
-        var index = 0
-        while (index < items.size) {
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                layoutParams = LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    rowHeight
-                )
-            }
-            for (c in 0 until cols) {
-                val cell = TextView(context).apply {
-                    gravity = Gravity.CENTER
-                    layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                }
-                if (index < items.size) {
-                    val value = items[index++]
-                    cell.text = value
-                    cell.contentDescription = value
-                    cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isWide) 13.5f else 25f)
-                    cell.setTextColor(palette.keyText)
-                    if (isWide) {
-                        cell.typeface = Typeface.DEFAULT_BOLD
-                        cell.setSingleLine(true)
-                    }
-                    cell.setOnTouchListener { v, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                if (palette.pressHighlightEnabled) {
-                                    v.background = GradientDrawable().apply {
-                                        setColor(palette.keyPressedBg)
-                                        cornerRadius = dp(8).toFloat()
-                                    }
-                                }
-                                false
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                v.background = null
-                                false
-                            }
-                            else -> false
-                        }
-                    }
-                    cell.setOnClickListener {
-                        listener?.playKeyFeedback(isLight = false)
-                        listener?.onEmojiSelected(value)
-                    }
-                }
-                row.addView(cell)
-            }
-            gridContainer.addView(row)
-        }
+        emojiGrid.setData(items, selectedCategory.isWideText, resetScroll = resetScroll)
     }
 
     private fun createBottomButton(
@@ -338,7 +337,14 @@ class EmojiPickerPanelView(context: Context) : LinearLayout(context) {
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
                 marginEnd = dp(5)
             }
-            setOnClickListener { onClick() }
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 

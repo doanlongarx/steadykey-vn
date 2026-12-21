@@ -368,7 +368,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             )
         )
         keyboardView?.let { kv ->
-            emojiPanelView?.setTargetHeight(kv.computeTargetHeightPx())
+            emojiPanelView?.setTargetHeight(kv.computeTargetHeightPx(), isLandscapeMode)
         }
         if (prefs.bgTransparencyPercent > 0) {
             window?.window?.navigationBarColor = Color.TRANSPARENT
@@ -510,8 +510,10 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         isEmojiPickerVisible = show && prefs.keyboardHeightMode.isFastNormalMode
         val kv = keyboardView
         val ep = emojiPanelView
+        rootInputView?.clipChildren = isEmojiPickerVisible
+        rootInputView?.clipToPadding = isEmojiPickerVisible
         if (isEmojiPickerVisible && kv != null && ep != null) {
-            ep.setTargetHeight(kv.computeTargetHeightPx())
+            ep.setTargetHeight(kv.computeTargetHeightPx(), isLandscapeMode)
             ep.openDefault()
             kv.visibility = View.GONE
             ep.visibility = View.VISIBLE

@@ -308,7 +308,7 @@ object KeyboardLayoutSpec {
                                 label = "☺",
                                 output = "",
                                 type = KeyType.EMOJI,
-                                weight = 1.0f,
+                                weight = 1.12f,
                                 contentDescription = "Mở bảng biểu tượng cảm xúc và mặt cười"
                             )
                         )
@@ -331,7 +331,7 @@ object KeyboardLayoutSpec {
                             label = if (telexEnabled) "Tiếng Việt" else if (isPixelMode) "English" else "Khoảng trắng",
                             output = " ",
                             type = KeyType.SPACE,
-                            weight = if (showEmojiKey) 3.85f else if (isPixelMode) 4.5f else 4.2f,
+                            weight = if (showEmojiKey) 3.73f else if (isPixelMode) 4.5f else 4.2f,
                             contentDescription = if (isPixelMode) "Phím cách, vuốt ngang để di chuyển con trỏ" else "Phím cách"
                         )
                     )
@@ -433,7 +433,7 @@ object KeyboardLayoutSpec {
                                 label = "☺",
                                 output = "",
                                 type = KeyType.EMOJI,
-                                weight = 1.0f,
+                                weight = 1.12f,
                                 contentDescription = "Mở bảng biểu tượng cảm xúc và mặt cười"
                             )
                         )
@@ -456,7 +456,7 @@ object KeyboardLayoutSpec {
                             label = "Khoảng trắng",
                             output = " ",
                             type = KeyType.SPACE,
-                            weight = if (showEmojiKey) 3.8f else 4.1f,
+                            weight = if (showEmojiKey) 3.68f else 4.1f,
                             contentDescription = "Phím cách"
                         )
                     )
