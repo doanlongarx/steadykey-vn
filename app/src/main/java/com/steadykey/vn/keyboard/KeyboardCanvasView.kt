@@ -115,8 +115,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var isSpaceCursorDragging: Boolean = false
     private var backspaceFastTickCount: Int = 0
     private var useFloatingPopup: Boolean = false
-    private var stripAnchorY: Int = Int.MIN_VALUE
-    private var stripHeightPx: Int = 0
+    private var lastPopupWinX: Int = Int.MIN_VALUE
+    private var lastPopupWinY: Int = Int.MIN_VALUE
+    private var lastPopupWinW: Int = -1
+    private var lastPopupWinH: Int = -1
     private val windowLocation = IntArray(2)
     private val popupOverlayView = KeyPopupOverlayView(context)
     private val floatingPopupWindow = PopupWindow(
@@ -141,8 +143,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private val popupLingerRunnable = Runnable {
         lingeringKey = null
-        popupOverlayView.clearStrip()
-        useFloatingPopup = false
+        dismissFloatingPopup()
         invalidate()
     }
 
@@ -370,6 +371,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     fun hideQuickSettings() {
         setQuickSettingsVisible(false)
+    }
+
+    fun dismissPopup() {
+        mainHandler.removeCallbacks(popupLingerRunnable)
+        lingeringKey = null
+        dismissFloatingPopup()
+        invalidate()
     }
 
     private fun setQuickSettingsVisible(visible: Boolean) {
@@ -1015,7 +1023,14 @@ class KeyboardCanvasView @JvmOverloads constructor(
         }
         val left = (key.bounds.centerX() - popupWidth / 2f).coerceIn(dp(4f), (width - popupWidth - dp(4f)).coerceAtLeast(dp(4f)))
         val bottom = key.bounds.top - dp(if (landscape) 4f else 6f)
-        val top = bottom - popupHeight
+        // Ở chế độ Pixel dọc (đã có sẵn thanh công cụ 40dp phía trên hàng phím đầu),
+        // kẹp popup nằm gọn bên trong Canvas để không cần PopupWindow -> 0 IPC và không bao giờ che/chặn thanh nhập liệu của app.
+        val rawTop = bottom - popupHeight
+        val top = if (heightMode.isPixelMode && !landscape && bottom >= dp(40f)) {
+            max(rawTop, dp(2f))
+        } else {
+            rawTop
+        }
         popupRect.set(left, top, left + popupWidth, bottom)
     }
 
@@ -1028,37 +1043,45 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val showingAlts = isShowingAlternates && key.alternates.isNotEmpty() && activeKey != null
         computePopupRect(key, showingAlts)
 
-        // Khi popup vượt lên trên mép trên View (hàng phím đầu), vẽ trong 1 dải PopupWindow toàn chiều rộng
-        // tái sử dụng (ZERO WindowManager IPC giữa các phím bấm!).
+        // Chỉ mở PopupWindow khi popup thực sự vượt lên trên mép trên View (STANDARD / LARGE khi ẩn thanh công cụ).
+        // Cửa sổ được co khít đúng kích thước ô popup (KHÔNG chiếm toàn chiều rộng) và sẽ bị dismiss ngay sau khi nhả phím
+        // để tránh Android 12+ InputDispatcher chặn cảm ứng (BLOCK_UNTRUSTED) lên thanh nhập liệu của ứng dụng phía trên.
         if (popupRect.top < dp(2f) && isAttachedToWindow && windowToken != null) {
             val landscape = isLandscape()
-            val desiredStripH = dp(if (landscape) 54f else 68f).toInt()
-            val stripOverlap = dp(4f).toInt()
             getLocationInWindow(windowLocation)
-            val desiredTopY = windowLocation[1] - desiredStripH + stripOverlap
+            val desiredX = windowLocation[0] + popupRect.left.toInt()
+            val desiredY = windowLocation[1] + popupRect.top.toInt()
+            val desiredW = kotlin.math.ceil(popupRect.width()).toInt().coerceAtLeast(1)
+            val desiredH = kotlin.math.ceil(popupRect.height()).toInt().coerceAtLeast(1)
 
-            if (!floatingPopupWindow.isShowing || stripHeightPx != desiredStripH || stripAnchorY != desiredTopY) {
-                stripHeightPx = desiredStripH
-                stripAnchorY = desiredTopY
+            if (!floatingPopupWindow.isShowing ||
+                lastPopupWinX != desiredX ||
+                lastPopupWinY != desiredY ||
+                lastPopupWinW != desiredW ||
+                lastPopupWinH != desiredH
+            ) {
+                lastPopupWinX = desiredX
+                lastPopupWinY = desiredY
+                lastPopupWinW = desiredW
+                lastPopupWinH = desiredH
                 if (floatingPopupWindow.isShowing) {
                     runCatching {
-                        floatingPopupWindow.update(windowLocation[0], desiredTopY, width, desiredStripH)
+                        floatingPopupWindow.update(desiredX, desiredY, desiredW, desiredH)
                     }
                 } else {
-                    floatingPopupWindow.width = width
-                    floatingPopupWindow.height = desiredStripH
+                    floatingPopupWindow.width = desiredW
+                    floatingPopupWindow.height = desiredH
                     runCatching {
-                        floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, windowLocation[0], desiredTopY)
+                        floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, desiredX, desiredY)
                     }
                 }
             }
 
             useFloatingPopup = true
-            val bottomInStrip = (desiredStripH - stripOverlap) + popupRect.bottom
             if (showingAlts) {
                 popupOverlayView.updateStripAlternates(
-                    left = popupRect.left,
-                    bottom = bottomInStrip,
+                    left = 0f,
+                    bottom = popupRect.height(),
                     width = popupRect.width(),
                     height = popupRect.height(),
                     palette = palette,
@@ -1068,8 +1091,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 )
             } else {
                 popupOverlayView.updateStripPreview(
-                    left = popupRect.left,
-                    bottom = bottomInStrip,
+                    left = 0f,
+                    bottom = popupRect.height(),
                     width = popupRect.width(),
                     height = popupRect.height(),
                     palette = palette,
@@ -1085,13 +1108,15 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun hideFloatingPopupContent() {
-        useFloatingPopup = false
-        popupOverlayView.clearStrip()
+        dismissFloatingPopup()
     }
 
     private fun dismissFloatingPopup() {
         useFloatingPopup = false
-        stripAnchorY = Int.MIN_VALUE
+        lastPopupWinX = Int.MIN_VALUE
+        lastPopupWinY = Int.MIN_VALUE
+        lastPopupWinW = -1
+        lastPopupWinH = -1
         popupOverlayView.clearStrip()
         if (floatingPopupWindow.isShowing) {
             runCatching { floatingPopupWindow.dismiss() }

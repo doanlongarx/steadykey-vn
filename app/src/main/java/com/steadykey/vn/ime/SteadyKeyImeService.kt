@@ -307,7 +307,13 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         }
     }
 
+    override fun onWindowHidden() {
+        keyboardView?.dismissPopup()
+        super.onWindowHidden()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
+        keyboardView?.dismissPopup()
         keyboardView?.hideQuickSettings()
         showEmojiPicker(false)
         inputBridge.finishComposing(currentInputConnection)
@@ -586,6 +592,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         rootInputView?.clipChildren = isEmojiPickerVisible
         rootInputView?.clipToPadding = isEmojiPickerVisible
         if (isEmojiPickerVisible && kv != null && ep != null) {
+            kv.dismissPopup()
             ep.setTargetHeight(kv.computeTargetHeightPx(), isLandscapeMode)
             ep.openDefault()
             kv.visibility = View.GONE
