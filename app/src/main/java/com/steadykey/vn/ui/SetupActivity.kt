@@ -94,8 +94,8 @@ class SetupActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = DeviceProtectedPrefs(this)
         hapticHelper = HapticFeedbackHelper(this)
-        applyFrostedWindowStyle()
         setContentView(buildContentView())
+        applyFrostedWindowStyle()
         refreshAllTiles()
     }
 
@@ -115,7 +115,8 @@ class SetupActivity : AppCompatActivity() {
                 isNavigationBarContrastEnforced = false
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                setBackgroundBlurRadius(dp(28))
+                decorView // đảm bảo DecorView đã được khởi tạo trước khi gọi setBackgroundBlurRadius
+                runCatching { setBackgroundBlurRadius(dp(28)) }
             }
         }
     }

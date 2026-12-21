@@ -226,7 +226,9 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             } else {
                 0
             }
-            win.setBackgroundBlurRadius(blurRadiusPx)
+            if (win.peekDecorView() != null) {
+                runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+            }
         } else {
             win.decorView.background = null
         }
