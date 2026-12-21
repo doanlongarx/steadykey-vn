@@ -11,6 +11,7 @@ enum class KeyType {
     MODE_SYMBOLS,
     MODE_LETTERS,
     EMOJI,
+    HALF_SWITCH,
     TOOLBAR_VN_EN,
     TOOLBAR_VIET_ROW,
     TOOLBAR_THEME,

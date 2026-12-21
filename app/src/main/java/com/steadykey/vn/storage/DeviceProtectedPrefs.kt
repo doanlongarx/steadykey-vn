@@ -170,6 +170,36 @@ class DeviceProtectedPrefs(context: Context) {
             prefs.edit().putInt(KEY_PARKINSON_DEBOUNCE_MS, snapped).apply()
         }
 
+    var parkinsonMinTouchDurationMs: Int
+        get() = prefs.getInt(
+            KEY_PARKINSON_MIN_TOUCH_MS,
+            AntiTremorTouchProcessor.DEFAULT_MIN_TOUCH_DURATION_MS
+        ).coerceIn(
+            AntiTremorTouchProcessor.MIN_TOUCH_DURATION_MS,
+            AntiTremorTouchProcessor.MAX_TOUCH_DURATION_MS
+        )
+        set(value) {
+            val snapped = snapStep(
+                value,
+                AntiTremorTouchProcessor.MIN_TOUCH_DURATION_MS,
+                AntiTremorTouchProcessor.MAX_TOUCH_DURATION_MS,
+                AntiTremorTouchProcessor.TOUCH_DURATION_STEP_MS
+            )
+            prefs.edit().putInt(KEY_PARKINSON_MIN_TOUCH_MS, snapped).apply()
+        }
+
+    var parkinsonAutoSwitchHalf: Boolean
+        get() = prefs.getBoolean(KEY_PARKINSON_AUTO_SWITCH_HALF, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PARKINSON_AUTO_SWITCH_HALF, value).apply()
+        }
+
+    var parkinsonDynamicHitTargets: Boolean
+        get() = prefs.getBoolean(KEY_PARKINSON_DYNAMIC_HIT_TARGETS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PARKINSON_DYNAMIC_HIT_TARGETS, value).apply()
+        }
+
     private fun snapStep(value: Int, min: Int, max: Int, step: Int): Int {
         val clamped = value.coerceIn(min, max)
         val steps = Math.round((clamped - min).toFloat() / step.toFloat())
@@ -248,6 +278,9 @@ class DeviceProtectedPrefs(context: Context) {
         const val KEY_PARKINSON_REG_MODE = "parkinson_registration_mode"
         const val KEY_PARKINSON_DWELL_MS = "parkinson_dwell_time_ms"
         const val KEY_PARKINSON_DEBOUNCE_MS = "parkinson_debounce_ms"
+        const val KEY_PARKINSON_MIN_TOUCH_MS = "parkinson_min_touch_duration_ms"
+        const val KEY_PARKINSON_AUTO_SWITCH_HALF = "parkinson_auto_switch_half"
+        const val KEY_PARKINSON_DYNAMIC_HIT_TARGETS = "parkinson_dynamic_hit_targets"
         const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val RECENT_SEPARATOR = "\u001F"
         private const val MAX_RECENT_EMOJIS = 28

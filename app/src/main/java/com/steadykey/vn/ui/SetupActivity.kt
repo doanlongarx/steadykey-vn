@@ -76,8 +76,11 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var tilePressColor: QuickTileViews
     private lateinit var tileAutoCap: QuickTileViews
     private lateinit var tileParkinsonRegMode: QuickTileViews
+    private lateinit var tileParkinsonDynamicHit: QuickTileViews
+    private lateinit var tileParkinsonAutoSwitch: QuickTileViews
     private lateinit var dwellSlider: PillSliderView
     private lateinit var debounceSlider: PillSliderView
+    private lateinit var minTouchSlider: PillSliderView
     private lateinit var parkinsonDwellHint: TextView
 
     private lateinit var btnTogglePressHighlight: TextView
@@ -461,12 +464,41 @@ class SetupActivity : AppCompatActivity() {
         )
 
         parkinsonDwellHint = TextView(this).apply {
-            text = "Chế độ Dwell dùng vòng tròn tiến trình trong popup phóng to và khóa phím sau khi xuất. Nên bật hàng phím phụ Đ/Â để gõ trực tiếp đ â ê ô ă ơ ư."
+            text = "Chế độ Dwell dùng vòng tròn tiến trình trong popup phóng to trên MỌI phím (cả Cách, Enter, Shift, Xóa) và khóa phím sau khi xuất. Nên bật hàng phím phụ Đ/Â để gõ trực tiếp đ â ê ô ă ơ ư."
             setTextColor(Color.parseColor("#FDE68A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(6), dp(10), dp(6), 0)
         }
         parkinsonCard.addView(parkinsonDwellHint)
+        parkinsonCard.addView(space(10))
+
+        minTouchSlider = PillSliderView(
+            context = this,
+            title = "Chống chạm giật ngắn (Myoclonus)",
+            minValue = AntiTremorTouchProcessor.MIN_TOUCH_DURATION_MS,
+            maxValue = AntiTremorTouchProcessor.MAX_TOUCH_DURATION_MS,
+            initialValue = prefs.parkinsonMinTouchDurationMs,
+            valueFormatter = { v -> if (v == 0) "Tắt" else "${v}ms" }
+        ).apply {
+            onValueChanged = { value, fromUser ->
+                if (fromUser) prefs.parkinsonMinTouchDurationMs = value
+            }
+        }
+        parkinsonCard.addView(
+            minTouchSlider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+        )
+        parkinsonCard.addView(space(10))
+
+        tileParkinsonDynamicHit = createQuickTile("◎", "Vùng chạm động", "") {
+            prefs.parkinsonDynamicHitTargets = !prefs.parkinsonDynamicHitTargets
+            refreshAllTiles()
+        }
+        tileParkinsonAutoSwitch = createQuickTile("⇄", "Tự chuyển nửa", "") {
+            prefs.parkinsonAutoSwitchHalf = !prefs.parkinsonAutoSwitchHalf
+            refreshAllTiles()
+        }
+        parkinsonCard.addView(createTwoColumnRow(tileParkinsonDynamicHit.root, tileParkinsonAutoSwitch.root))
         container.addView(parkinsonCard)
         container.addView(space(12))
 
@@ -565,6 +597,7 @@ class SetupActivity : AppCompatActivity() {
             active = prefs.keyboardHeightMode != KeyboardHeightMode.LARGE,
             subtitle = when (prefs.keyboardHeightMode) {
                 KeyboardHeightMode.LARGE -> "Parkinson (58dp)"
+                KeyboardHeightMode.HALF_QWERTY -> "Parkinson 1/2 (siêu to)"
                 KeyboardHeightMode.STANDARD -> "Thông thường (47dp)"
                 KeyboardHeightMode.PIXEL -> "Pixel / Gboard"
             }
@@ -601,7 +634,18 @@ class SetupActivity : AppCompatActivity() {
             }
         )
         dwellSlider.isEnabled = isDwell
+        minTouchSlider.isEnabled = !isDwell
         parkinsonDwellHint.visibility = if (isDwell) View.VISIBLE else View.GONE
+        updateTile(
+            tileParkinsonDynamicHit,
+            active = prefs.parkinsonDynamicHitTargets,
+            subtitle = if (prefs.parkinsonDynamicHitTargets) "+20% kiểu Swoosh" else "Cố định"
+        )
+        updateTile(
+            tileParkinsonAutoSwitch,
+            active = prefs.parkinsonAutoSwitchHalf,
+            subtitle = if (prefs.parkinsonAutoSwitchHalf) "Half-QWERTY tự đoán" else "Đổi tay (◀/▶)"
+        )
         val badgeColor = prefs.pressHighlightColor.bgColorOrNull()
         if (prefs.pressHighlightEnabled && badgeColor != null) {
             tilePressColor.badge.background = GradientDrawable().apply {

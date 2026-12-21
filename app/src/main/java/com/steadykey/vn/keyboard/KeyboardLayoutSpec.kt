@@ -2,6 +2,7 @@ package com.steadykey.vn.keyboard
 
 import android.graphics.RectF
 import com.steadykey.vn.storage.KeyboardThemeMode
+import com.steadykey.vn.telex.VietnameseNextCharPredictor.KeyboardHalf
 
 /**
  * Xây dựng bố cục phím lớn (QWERTY mở rộng, khoảng cách thoáng, nút Backspace tách biệt)
@@ -34,6 +35,23 @@ object KeyboardLayoutSpec {
     private val SYM_ROW_1 = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
     private val SYM_ROW_2 = listOf("@", "#", "$", "%", "&", "-", "+", "(", ")")
     private val SYM_ROW_3 = listOf("*", "\"", "'", ":", ";", "!", "?")
+
+    // Bố cục nửa bàn phím (Half-QWERTY kiểu Swoosh) cho người Parkinson rung mạnh / thất điều MSA:
+    // Mỗi hàng chỉ 5 phím -> phím rộng gần gấp đôi, dễ bấm trúng hơn rõ rệt.
+    private val HALF_VIET_LEFT = listOf("đ", "â", "ă", "ê")
+    private val HALF_VIET_RIGHT = listOf("ô", "ơ", "ư", "đ")
+    private val HALF_ROW_1_LEFT = listOf("q", "w", "e", "r", "t")
+    private val HALF_ROW_1_RIGHT = listOf("y", "u", "i", "o", "p")
+    private val HALF_ROW_2_LEFT = listOf("a", "s", "d", "f", "g")
+    private val HALF_ROW_2_RIGHT = listOf("h", "j", "k", "l", ",")
+    private val HALF_ROW_3_LEFT = listOf("z", "x", "c", "v")
+    private val HALF_ROW_3_RIGHT = listOf("b", "n", "m", ".")
+    private val HALF_SYM_1_LEFT = listOf("1", "2", "3", "4", "5")
+    private val HALF_SYM_1_RIGHT = listOf("6", "7", "8", "9", "0")
+    private val HALF_SYM_2_LEFT = listOf("@", "#", "$", "%", "&")
+    private val HALF_SYM_2_RIGHT = listOf("-", "+", "(", ")", "/")
+    private val HALF_SYM_3_LEFT = listOf("*", "\"", "'", ":")
+    private val HALF_SYM_3_RIGHT = listOf(";", "!", "?", ".")
 
     private val PIXEL_TOP_DIGITS = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
 
@@ -103,7 +121,8 @@ object KeyboardLayoutSpec {
         quickSettingsVisible: Boolean = false,
         transparencyPercent: Int = 50,
         isPixelMode: Boolean = false,
-        showEmojiKey: Boolean = false
+        showEmojiKey: Boolean = false,
+        activeHalf: KeyboardHalf? = null
     ): BuiltLayout {
         var nextId = 1
         val upper = shiftState != ShiftState.LOWER
@@ -176,25 +195,197 @@ object KeyboardLayoutSpec {
 
         val rows = mutableListOf<List<KeyItem>>()
 
-        if (vietnameseRowVisible && mode == KeyboardMode.LETTERS) {
-            rows.add(
-                VIET_ROW_LOWER.map { base ->
-                    val display = if (upper) base.uppercase() else base
-                    val descName = ALTERNATE_NAMES[base] ?: base
+        if (activeHalf != null) {
+            // Bố cục Half-QWERTY (5 phím/hàng, siêu to) dành riêng cho chế độ Parkinson.
+            val isLeft = activeHalf == KeyboardHalf.LEFT
+            if (vietnameseRowVisible && mode == KeyboardMode.LETTERS) {
+                val vietKeys = if (isLeft) HALF_VIET_LEFT else HALF_VIET_RIGHT
+                rows.add(
+                    vietKeys.map { base ->
+                        val display = if (upper) base.uppercase() else base
+                        val descName = ALTERNATE_NAMES[base] ?: base
+                        KeyItem(
+                            id = nextId++,
+                            code = display,
+                            label = display,
+                            output = display,
+                            type = KeyType.CHARACTER,
+                            weight = 1f,
+                            contentDescription = if (upper) "$descName hoa" else descName
+                        )
+                    }
+                )
+            }
+
+            if (mode == KeyboardMode.LETTERS) {
+                val r1 = if (isLeft) HALF_ROW_1_LEFT else HALF_ROW_1_RIGHT
+                val r2 = if (isLeft) HALF_ROW_2_LEFT else HALF_ROW_2_RIGHT
+                val r3 = if (isLeft) HALF_ROW_3_LEFT else HALF_ROW_3_RIGHT
+                rows.add(
+                    r1.map { ch ->
+                        val display = if (upper) ch.uppercase() else ch
+                        val alts = ALTERNATES_MAP[ch]?.map { if (upper) it.uppercase() else it }.orEmpty()
+                        KeyItem(
+                            id = nextId++,
+                            code = display,
+                            label = display,
+                            output = display,
+                            type = KeyType.CHARACTER,
+                            weight = 1f,
+                            alternates = alts,
+                            contentDescription = describeLetter(display, alts)
+                        )
+                    }
+                )
+                rows.add(
+                    r2.map { ch ->
+                        val display = if (upper) ch.uppercase() else ch
+                        val alts = ALTERNATES_MAP[ch]?.map { if (upper) it.uppercase() else it }.orEmpty()
+                        KeyItem(
+                            id = nextId++,
+                            code = display,
+                            label = display,
+                            output = display,
+                            type = KeyType.CHARACTER,
+                            weight = 1f,
+                            alternates = alts,
+                            contentDescription = if (ch == ",") "dấu phẩy" else describeLetter(display, alts)
+                        )
+                    }
+                )
+                val halfRow3 = mutableListOf<KeyItem>()
+                val shiftLabel = when (shiftState) {
+                    ShiftState.LOWER -> "⇧"
+                    ShiftState.SHIFTED -> "⬆"
+                    ShiftState.CAPS_LOCK -> "⇪"
+                }
+                halfRow3.add(
                     KeyItem(
                         id = nextId++,
-                        code = display,
-                        label = display,
-                        output = display,
-                        type = KeyType.CHARACTER,
-                        weight = 1f,
-                        contentDescription = if (upper) "$descName hoa" else descName
+                        code = "shift",
+                        label = shiftLabel,
+                        output = "",
+                        type = KeyType.SHIFT,
+                        weight = 1.05f,
+                        isActive = shiftState != ShiftState.LOWER,
+                        contentDescription = "Chữ hoa"
+                    )
+                )
+                for (ch in r3) {
+                    val isLetter = ch[0].isLetter()
+                    val display = if (upper && isLetter) ch.uppercase() else ch
+                    halfRow3.add(
+                        KeyItem(
+                            id = nextId++,
+                            code = display,
+                            label = display,
+                            output = display,
+                            type = KeyType.CHARACTER,
+                            weight = 1f,
+                            contentDescription = if (ch == ".") "dấu chấm" else if (upper) "chữ $display hoa" else display
+                        )
                     )
                 }
-            )
-        }
+                rows.add(halfRow3)
+            } else {
+                val s1 = if (isLeft) HALF_SYM_1_LEFT else HALF_SYM_1_RIGHT
+                val s2 = if (isLeft) HALF_SYM_2_LEFT else HALF_SYM_2_RIGHT
+                val s3 = if (isLeft) HALF_SYM_3_LEFT else HALF_SYM_3_RIGHT
+                rows.add(s1.map { sym ->
+                    KeyItem(id = nextId++, code = sym, label = sym, output = sym, type = KeyType.CHARACTER, weight = 1f, contentDescription = sym)
+                })
+                rows.add(s2.map { sym ->
+                    KeyItem(id = nextId++, code = sym, label = sym, output = sym, type = KeyType.CHARACTER, weight = 1f, contentDescription = sym)
+                })
+                val symR3 = mutableListOf<KeyItem>()
+                symR3.add(
+                    KeyItem(
+                        id = nextId++,
+                        code = "half_switch_sym",
+                        label = if (isLeft) "▶" else "◀",
+                        output = "",
+                        type = KeyType.HALF_SWITCH,
+                        weight = 1.05f,
+                        isActive = true,
+                        contentDescription = if (isLeft) "Chuyển sang nửa phải" else "Chuyển sang nửa trái"
+                    )
+                )
+                for (sym in s3) {
+                    symR3.add(KeyItem(id = nextId++, code = sym, label = sym, output = sym, type = KeyType.CHARACTER, weight = 1f, contentDescription = sym))
+                }
+                rows.add(symR3)
+            }
 
-        if (mode == KeyboardMode.LETTERS) {
+            // Hàng đáy giống hệt nhau trên cả 2 nửa để giữ trí nhớ cơ bắp (muscle memory).
+            rows.add(
+                listOf(
+                    KeyItem(
+                        id = nextId++,
+                        code = if (mode == KeyboardMode.LETTERS) "mode_sym" else "mode_abc",
+                        label = if (mode == KeyboardMode.LETTERS) "?123" else "ABC",
+                        output = "",
+                        type = if (mode == KeyboardMode.LETTERS) KeyType.MODE_SYMBOLS else KeyType.MODE_LETTERS,
+                        weight = 1.05f,
+                        contentDescription = if (mode == KeyboardMode.LETTERS) "Chuyển sang số và ký tự. Nhấn giữ để mở cài đặt nhanh" else "Quay lại bàn phím chữ"
+                    ),
+                    KeyItem(
+                        id = nextId++,
+                        code = "half_switch",
+                        label = if (isLeft) "▶ Phải" else "◀ Trái",
+                        output = "",
+                        type = KeyType.HALF_SWITCH,
+                        weight = 1.35f,
+                        isActive = true,
+                        contentDescription = if (isLeft) "Đang ở nửa trái. Chạm để chuyển sang nửa phải" else "Đang ở nửa phải. Chạm để chuyển sang nửa trái"
+                    ),
+                    KeyItem(
+                        id = nextId++,
+                        code = "space",
+                        label = if (telexEnabled) "Cách" else "Space",
+                        output = " ",
+                        type = KeyType.SPACE,
+                        weight = 1.65f,
+                        contentDescription = "Phím cách"
+                    ),
+                    KeyItem(
+                        id = nextId++,
+                        code = "backspace",
+                        label = "⌫",
+                        output = "",
+                        type = KeyType.BACKSPACE,
+                        weight = 1.15f,
+                        contentDescription = "Xóa lùi 1 ký tự"
+                    ),
+                    KeyItem(
+                        id = nextId++,
+                        code = "enter",
+                        label = enterLabel,
+                        output = "\n",
+                        type = KeyType.ENTER,
+                        weight = 1.15f,
+                        contentDescription = if (enterLabel == "↵") "Xuống dòng" else enterLabel
+                    )
+                )
+            )
+        } else {
+            if (vietnameseRowVisible && mode == KeyboardMode.LETTERS) {
+                rows.add(
+                    VIET_ROW_LOWER.map { base ->
+                        val display = if (upper) base.uppercase() else base
+                        val descName = ALTERNATE_NAMES[base] ?: base
+                        KeyItem(
+                            id = nextId++,
+                            code = display,
+                            label = display,
+                            output = display,
+                            type = KeyType.CHARACTER,
+                            weight = 1f,
+                            contentDescription = if (upper) "$descName hoa" else descName
+                        )
+                    }
+                )
+            }
+            if (mode == KeyboardMode.LETTERS) {
             rows.add(
                 ROW_1.mapIndexed { idx, ch ->
                     val display = if (upper) ch.uppercase() else ch
@@ -484,6 +675,7 @@ object KeyboardLayoutSpec {
                     )
                 }
             )
+            }
         }
 
         // Gán tọa độ RectF cho thanh công cụ và từng hàng phím.
@@ -518,7 +710,7 @@ object KeyboardLayoutSpec {
                 metrics.keyRowHeightPx
             }
             val isHomeLetterRow = (hasVietRow && rowIndex == 2) || (!hasVietRow && rowIndex == 1)
-            val horizontalInset = if (mode == KeyboardMode.LETTERS && isHomeLetterRow) {
+            val horizontalInset = if (activeHalf == null && mode == KeyboardMode.LETTERS && isHomeLetterRow) {
                 metrics.sidePaddingPx + usableWidth * if (isPixelMode) 0.05f else 0.032f
             } else {
                 metrics.sidePaddingPx
@@ -531,7 +723,7 @@ object KeyboardLayoutSpec {
                 availableWidth = rowWidth,
                 height = rowHeight,
                 gap = metrics.gapPx,
-                backspaceExtraGap = metrics.backspaceExtraGapPx
+                backspaceExtraGap = if (activeHalf == null) metrics.backspaceExtraGapPx else 0f
             )
             y += rowHeight + rowGap
         }

@@ -196,4 +196,47 @@ class AntiTremorTouchProcessorTest {
         assertTrue(p.onPointerDown(0, 50f, 50f, 105L, resolver) is TouchDecision.Active)
         assertEquals(TouchDecision.Commit(keyD), p.onPointerUp(0, 50f, 50f, 160L, resolver))
     }
+
+    @Test
+    fun testStickyDwellGraceWindowPreventsResetOnBriefTremor() {
+        val p = AntiTremorTouchProcessor(
+            mode = TouchRegistrationMode.DWELL,
+            dwellTimeMs = 400,
+            stickyDwellGraceMs = 180L
+        )
+        p.onPointerDown(0, 50f, 50f, 0L, resolver) // D
+        // Đang giữ D được 200ms, rung mạnh vọt hẳn sang phím G (300ms -> 380ms = 80ms < 180ms grace)
+        val drift1 = p.onPointerMove(0, 260f, 50f, 300L, resolver) as TouchDecision.Active
+        assertEquals(keyD, drift1.target)
+        assertTrue(drift1.dwellProgress > 0.5f)
+        // Quay lại D sau 80ms -> vẫn tiếp tục đầy vòng xoay, KHÔNG reset!
+        val back = p.onPointerMove(0, 52f, 50f, 380L, resolver) as TouchDecision.Active
+        assertEquals(keyD, back.target)
+        // Đủ 400ms vẫn khóa đúng phím D!
+        assertEquals(TouchDecision.DwellLocked(keyD), p.onTick(400L, resolver))
+    }
+
+    @Test
+    fun testMyoclonusShortTapRejectionAndExtendedDebounce() {
+        val p = AntiTremorTouchProcessor(
+            mode = TouchRegistrationMode.RELEASE_TO_REGISTER,
+            debounceMs = 600,
+            minTouchDurationMs = 60
+        )
+        // Cú giật cơ ngắn 25ms (< 60ms) -> bị loại bỏ, không xuất ký tự, không ghi debounce.
+        p.onPointerDown(0, 50f, 50f, 0L, resolver)
+        val shortTap = p.onPointerUp(0, 50f, 50f, 25L, resolver)
+        assertTrue(shortTap is TouchDecision.RejectedShortTap)
+        assertEquals(25L, (shortTap as TouchDecision.RejectedShortTap).durationMs)
+
+        // Cú chạm chủ động 80ms (>= 60ms) ngay sau đó -> nhận bình thường.
+        assertTrue(p.onPointerDown(0, 50f, 50f, 50L, resolver) is TouchDecision.Active)
+        assertEquals(TouchDecision.Commit(keyD), p.onPointerUp(0, 50f, 50f, 130L, resolver))
+
+        // Dystonia dập lặp lại sau 450ms (< 600ms debounce mở rộng) -> vẫn chặn!
+        assertTrue(p.onPointerDown(0, 50f, 50f, 580L, resolver) is TouchDecision.Debounced)
+        assertEquals(TouchDecision.ReleasedWithoutCommit, p.onPointerUp(0, 50f, 50f, 680L, resolver))
+        // Sau 620ms kể từ lần nhấc 130ms -> cho phép bấm lại.
+        assertTrue(p.onPointerDown(0, 50f, 50f, 750L, resolver) is TouchDecision.Active)
+    }
 }

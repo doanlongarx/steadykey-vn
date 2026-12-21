@@ -48,6 +48,9 @@ sealed interface TouchDecision {
     /** Nhả tay ở chế độ Release-to-Register: xuất phím thắng cuộc theo Centroid Averaging. */
     data class Commit(val target: TouchTarget) : TouchDecision
 
+    /** Hủy chạm quá ngắn kiểu giật cơ phản xạ (myoclonus spike) khi bật Hold-to-Activate. */
+    data class RejectedShortTap(val target: TouchTarget, val durationMs: Long) : TouchDecision
+
     /** Hủy chạm (ACTION_CANCEL): không xuất thêm ký tự. */
     data object Cancelled : TouchDecision
 
@@ -66,7 +69,9 @@ sealed interface TouchDecision {
 class AntiTremorTouchProcessor(
     var mode: TouchRegistrationMode = TouchRegistrationMode.RELEASE_TO_REGISTER,
     var dwellTimeMs: Int = DEFAULT_DWELL_MS,
-    var debounceMs: Int = DEFAULT_DEBOUNCE_MS
+    var debounceMs: Int = DEFAULT_DEBOUNCE_MS,
+    var minTouchDurationMs: Int = DEFAULT_MIN_TOUCH_DURATION_MS,
+    var stickyDwellGraceMs: Long = DEFAULT_STICKY_DWELL_GRACE_MS
 ) {
     private var activePointerId: Int = INVALID_POINTER_ID
     private var isTouchDebounced: Boolean = false
@@ -74,6 +79,8 @@ class AntiTremorTouchProcessor(
     private var lockedTarget: TouchTarget? = null
     private var lastResolvedTarget: TouchTarget? = null
     private var downTimeMs: Long = 0L
+    private var gestureStartTimeMs: Long = 0L
+    private var offTargetSinceMs: Long = NO_OFF_TARGET_MS
 
     private var lastCommittedKeyNormalized: String? = null
     private var lastReleaseTimeMs: Long = NEVER_RELEASED_MS
@@ -115,6 +122,8 @@ class AntiTremorTouchProcessor(
         clearGestureState()
         activePointerId = pointerId
         downTimeMs = timeMs
+        gestureStartTimeMs = timeMs
+        offTargetSinceMs = NO_OFF_TARGET_MS
         recordSample(x, y, timeMs)
 
         val hit = resolver(x, y)
@@ -149,23 +158,48 @@ class AntiTremorTouchProcessor(
         recordSample(x, y, timeMs)
         val centroidTarget = resolveCentroidTarget(trimLiftOffTail = false, resolver = resolver)
         val prevTarget = lastResolvedTarget
-        if (centroidTarget?.id != prevTarget?.id) {
-            // Nếu trượt hẳn sang phím khác trong lúc chưa lock: đặt lại mốc bắt đầu dwell cho phím mới.
-            downTimeMs = timeMs
-            lastResolvedTarget = centroidTarget
+
+        // Sticky Dwell (chống reset vòng xoay khi rung mép biên độ lớn của MSA/Parkinson-plus):
+        // Nếu đang Dwell trên 1 phím mà ngón tay thoáng lệch khỏi phím trong < stickyDwellGraceMs,
+        // giữ nguyên phím và KHÔNG reset đồng hồ Dwell.
+        val effectiveTarget: TouchTarget? = if (
+            mode == TouchRegistrationMode.DWELL &&
+            prevTarget != null &&
+            prevTarget.supportsDwell &&
+            centroidTarget?.id != prevTarget.id &&
+            stickyDwellGraceMs > 0L
+        ) {
+            if (offTargetSinceMs == NO_OFF_TARGET_MS) {
+                offTargetSinceMs = timeMs
+            }
+            if (timeMs - offTargetSinceMs < stickyDwellGraceMs) {
+                prevTarget
+            } else {
+                offTargetSinceMs = NO_OFF_TARGET_MS
+                downTimeMs = timeMs
+                lastResolvedTarget = centroidTarget
+                centroidTarget
+            }
+        } else {
+            offTargetSinceMs = NO_OFF_TARGET_MS
+            if (centroidTarget?.id != prevTarget?.id) {
+                downTimeMs = timeMs
+                lastResolvedTarget = centroidTarget
+            }
+            centroidTarget
         }
 
-        if (mode == TouchRegistrationMode.DWELL && centroidTarget != null && centroidTarget.supportsDwell) {
+        if (mode == TouchRegistrationMode.DWELL && effectiveTarget != null && effectiveTarget.supportsDwell) {
             val progress = computeDwellProgress(timeMs)
             if (progress >= 1f) {
                 isDwellLocked = true
-                lockedTarget = centroidTarget
-                return TouchDecision.DwellLocked(centroidTarget)
+                lockedTarget = effectiveTarget
+                return TouchDecision.DwellLocked(effectiveTarget)
             }
-            return TouchDecision.Active(target = centroidTarget, dwellProgress = progress, locked = false)
+            return TouchDecision.Active(target = effectiveTarget, dwellProgress = progress, locked = false)
         }
 
-        return TouchDecision.Active(target = centroidTarget, dwellProgress = 0f, locked = false)
+        return TouchDecision.Active(target = effectiveTarget, dwellProgress = 0f, locked = false)
     }
 
     /**
@@ -183,8 +217,15 @@ class AntiTremorTouchProcessor(
             return TouchDecision.Ignored
         }
 
-        val target = resolveCentroidTarget(trimLiftOffTail = false, resolver = resolver) ?: lastResolvedTarget
-            ?: return TouchDecision.Active(target = null, dwellProgress = 0f, locked = false)
+        val target = if (
+            offTargetSinceMs != NO_OFF_TARGET_MS &&
+            lastResolvedTarget != null &&
+            timeMs - offTargetSinceMs < stickyDwellGraceMs
+        ) {
+            lastResolvedTarget
+        } else {
+            resolveCentroidTarget(trimLiftOffTail = false, resolver = resolver) ?: lastResolvedTarget
+        } ?: return TouchDecision.Active(target = null, dwellProgress = 0f, locked = false)
         if (!target.supportsDwell) {
             return TouchDecision.Active(target = target, dwellProgress = 0f, locked = false)
         }
@@ -234,6 +275,12 @@ class AntiTremorTouchProcessor(
 
         val shouldCommit = winner != null && (mode == TouchRegistrationMode.RELEASE_TO_REGISTER || canCommitFromDwellFallback)
         if (shouldCommit) {
+            val minHold = minTouchDurationMs.coerceIn(MIN_TOUCH_DURATION_MS, MAX_TOUCH_DURATION_MS)
+            val touchDuration = (timeMs - gestureStartTimeMs).coerceAtLeast(0L)
+            if (mode == TouchRegistrationMode.RELEASE_TO_REGISTER && minHold > 0 && touchDuration < minHold.toLong()) {
+                clearGestureState()
+                return TouchDecision.RejectedShortTap(winner, touchDuration)
+            }
             lastCommittedKeyNormalized = normalizeKeyCode(winner.code)
             lastReleaseTimeMs = timeMs
             clearGestureState()
@@ -336,6 +383,8 @@ class AntiTremorTouchProcessor(
         lockedTarget = null
         lastResolvedTarget = null
         downTimeMs = 0L
+        gestureStartTimeMs = 0L
+        offTargetSinceMs = NO_OFF_TARGET_MS
         sampleCount = 0
         sampleStart = 0
     }
@@ -347,11 +396,12 @@ class AntiTremorTouchProcessor(
     companion object {
         const val INVALID_POINTER_ID = -1
         private const val NEVER_RELEASED_MS = Long.MIN_VALUE
+        private const val NO_OFF_TARGET_MS = Long.MIN_VALUE
         private const val MAX_SAMPLES = 64
         private const val LIFT_OFF_NOISE_WINDOW_MS = 40L
 
         const val MIN_DEBOUNCE_MS = 0
-        const val MAX_DEBOUNCE_MS = 400
+        const val MAX_DEBOUNCE_MS = 600
         const val DEBOUNCE_STEP_MS = 25
         const val DEFAULT_DEBOUNCE_MS = 125
 
@@ -359,5 +409,12 @@ class AntiTremorTouchProcessor(
         const val MAX_DWELL_MS = 1200
         const val DWELL_STEP_MS = 50
         const val DEFAULT_DWELL_MS = 450
+
+        const val MIN_TOUCH_DURATION_MS = 0
+        const val MAX_TOUCH_DURATION_MS = 200
+        const val TOUCH_DURATION_STEP_MS = 10
+        const val DEFAULT_MIN_TOUCH_DURATION_MS = 0
+
+        const val DEFAULT_STICKY_DWELL_GRACE_MS = 180L
     }
 }

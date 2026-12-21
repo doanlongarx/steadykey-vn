@@ -22,7 +22,60 @@ class KeyboardHeightModeAndPixelLayoutTest {
 
         assertEquals(KeyboardHeightMode.PIXEL, KeyboardHeightMode.fromPrefValue("pixel"))
         assertEquals(KeyboardHeightMode.STANDARD, KeyboardHeightMode.fromPrefValue("standard"))
+        assertEquals(KeyboardHeightMode.HALF_QWERTY, KeyboardHeightMode.fromPrefValue("half_qwerty"))
         assertEquals(KeyboardHeightMode.LARGE, KeyboardHeightMode.fromPrefValue("unknown"))
+
+        assertFalse(KeyboardHeightMode.HALF_QWERTY.isFastNormalMode)
+        assertTrue(KeyboardHeightMode.HALF_QWERTY.isHalfQwertyMode)
+        assertFalse(KeyboardHeightMode.LARGE.isHalfQwertyMode)
+    }
+
+    @Test
+    fun testHalfQwertySwooshLayoutBothHalves() {
+        val metrics = KeyboardLayoutSpec.LayoutMetrics(
+            toolbarHeightPx = 140f,
+            topPaddingPx = 15f,
+            vietRowHeightPx = 120f,
+            keyRowHeightPx = 150f,
+            gapPx = 15f,
+            sidePaddingPx = 12f,
+            bottomPaddingPx = 18f,
+            backspaceExtraGapPx = 0f
+        )
+
+        val left = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = true,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            activeHalf = com.steadykey.vn.telex.VietnameseNextCharPredictor.KeyboardHalf.LEFT
+        )
+        assertEquals(listOf("đ", "â", "ă", "ê"), left.keyRows[0].map { it.label })
+        assertEquals(listOf("q", "w", "e", "r", "t"), left.keyRows[1].map { it.label })
+        assertEquals(listOf("a", "s", "d", "f", "g"), left.keyRows[2].map { it.label })
+        assertTrue(left.keyRows[4].any { it.type == KeyType.HALF_SWITCH })
+        assertTrue(left.keyRows[4].any { it.type == KeyType.BACKSPACE })
+
+        val right = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = true,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            activeHalf = com.steadykey.vn.telex.VietnameseNextCharPredictor.KeyboardHalf.RIGHT
+        )
+        assertEquals(listOf("ô", "ơ", "ư", "đ"), right.keyRows[0].map { it.label })
+        assertEquals(listOf("y", "u", "i", "o", "p"), right.keyRows[1].map { it.label })
+        assertEquals(listOf("h", "j", "k", "l", ","), right.keyRows[2].map { it.label })
+        // Hàng đáy giữ nguyên thứ tự nút trên cả 2 nửa để giữ trí nhớ cơ bắp.
+        assertEquals(left.keyRows[4].map { it.type }, right.keyRows[4].map { it.type })
     }
 
     @Test

@@ -27,6 +27,8 @@ import com.steadykey.vn.storage.DeviceProtectedPrefs
 import com.steadykey.vn.storage.KeyboardHeightMode
 import com.steadykey.vn.storage.KeyboardThemeMode
 import com.steadykey.vn.storage.PressHighlightColor
+import com.steadykey.vn.telex.VietnameseNextCharPredictor
+import com.steadykey.vn.telex.VietnameseNextCharPredictor.KeyboardHalf
 import com.steadykey.vn.touch.AntiTremorTouchProcessor
 import com.steadykey.vn.touch.TouchDecision
 import com.steadykey.vn.touch.TouchRegistrationMode
@@ -105,6 +107,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private val antiTremorProcessor = AntiTremorTouchProcessor()
     private var parkinsonDwellLocked: Boolean = false
     private var parkinsonTouchDebounced: Boolean = false
+    private var parkinsonActiveHalf: KeyboardHalf = KeyboardHalf.LEFT
+    private var parkinsonAutoSwitchHalf: Boolean = true
+    private var parkinsonDynamicHitTargets: Boolean = true
+    private var halfManualLockedUntilNextChar: Boolean = false
+    private var halfSwooshStartX: Float = 0f
+    private var halfSwooshStartY: Float = 0f
+    private var cachedNextCharWeights: Map<Char, Float> = emptyMap()
     private var activeKey: KeyItem? = null
     private var downTouchX: Float = 0f
     private var downTouchY: Float = 0f
@@ -156,7 +165,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val targetResolver: (Float, Float) -> TouchTarget? = { x, y ->
-        findItemAt(x, y)?.toTouchTarget()
+        findParkinsonItemWithVennBias(x, y)?.toTouchTarget()
     }
     private val dwellTickRunnable = object : Runnable {
         override fun run() {
@@ -327,7 +336,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
         heightMode: KeyboardHeightMode = KeyboardHeightMode.LARGE,
         parkinsonRegistrationMode: TouchRegistrationMode = TouchRegistrationMode.RELEASE_TO_REGISTER,
         parkinsonDwellTimeMs: Int = AntiTremorTouchProcessor.DEFAULT_DWELL_MS,
-        parkinsonDebounceMs: Int = AntiTremorTouchProcessor.DEFAULT_DEBOUNCE_MS
+        parkinsonDebounceMs: Int = AntiTremorTouchProcessor.DEFAULT_DEBOUNCE_MS,
+        parkinsonMinTouchDurationMs: Int = AntiTremorTouchProcessor.DEFAULT_MIN_TOUCH_DURATION_MS,
+        parkinsonAutoSwitchHalf: Boolean = true,
+        parkinsonDynamicHitTargets: Boolean = true
     ) {
         val sizeChanged = this.vietnameseRowVisible != vietnameseRowVisible || this.heightMode != heightMode
         this.themeMode = themeMode
@@ -335,6 +347,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
         this.antiTremorProcessor.mode = parkinsonRegistrationMode
         this.antiTremorProcessor.dwellTimeMs = parkinsonDwellTimeMs
         this.antiTremorProcessor.debounceMs = parkinsonDebounceMs
+        this.antiTremorProcessor.minTouchDurationMs = parkinsonMinTouchDurationMs
+        this.parkinsonAutoSwitchHalf = parkinsonAutoSwitchHalf
+        this.parkinsonDynamicHitTargets = parkinsonDynamicHitTargets
         this.keyTransparencyPercent = keyTransparencyPercent.coerceIn(0, 90)
         this.bgTransparencyPercent = bgTransparencyPercent.coerceIn(0, 100)
         this.pressHighlightEnabled = pressHighlightEnabled
@@ -534,6 +549,41 @@ class KeyboardCanvasView @JvmOverloads constructor(
         rebuildLayout(w)
     }
 
+    /**
+     * Cập nhật ngữ cảnh âm tiết tiếng Việt hiện tại (chỉ gọi ở chế độ Parkinson)
+     * để mở rộng biên chạm động (+20% kiểu Venn/Swoosh) và tự chuyển nửa trên Half-QWERTY.
+     */
+    fun updateParkinsonPrediction(currentSyllable: String) {
+        if (heightMode.isFastNormalMode) return
+        cachedNextCharWeights = if (parkinsonDynamicHitTargets) {
+            VietnameseNextCharPredictor.predictCharWeights(currentSyllable, telexEnabled)
+        } else {
+            emptyMap()
+        }
+        if (heightMode.isHalfQwertyMode &&
+            parkinsonAutoSwitchHalf &&
+            !halfManualLockedUntilNextChar &&
+            !antiTremorProcessor.hasActivePointer
+        ) {
+            val preferred = VietnameseNextCharPredictor.predictPreferredHalf(currentSyllable, telexEnabled)
+            if (preferred != null && preferred != parkinsonActiveHalf) {
+                parkinsonActiveHalf = preferred
+                rebuildLayout(width)
+                invalidate()
+            }
+        }
+    }
+
+    private fun switchParkinsonHalf(targetHalf: KeyboardHalf, isManual: Boolean) {
+        if (isManual) {
+            halfManualLockedUntilNextChar = true
+        }
+        if (parkinsonActiveHalf == targetHalf) return
+        parkinsonActiveHalf = targetHalf
+        rebuildLayout(width)
+        invalidate()
+    }
+
     private fun rebuildLayout(w: Int) {
         if (w <= 0) return
         layout = KeyboardLayoutSpec.build(
@@ -548,7 +598,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
             quickSettingsVisible = quickSettingsVisible,
             transparencyPercent = keyTransparencyPercent,
             isPixelMode = heightMode.isPixelMode,
-            showEmojiKey = heightMode.isFastNormalMode
+            showEmojiKey = heightMode.isFastNormalMode,
+            activeHalf = if (heightMode.isHalfQwertyMode) parkinsonActiveHalf else null
         )
         if (accessibilityManager?.isTouchExplorationEnabled == true) {
             accessibilityHelper.invalidateRoot()
@@ -1281,6 +1332,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         return when (key.type) {
             KeyType.SPACE -> "␣"
             KeyType.BACKSPACE -> "⌫"
+            KeyType.HALF_SWITCH -> if (parkinsonActiveHalf == KeyboardHalf.LEFT) "▶" else "◀"
             KeyType.ENTER -> key.label.ifEmpty { "↵" }
             KeyType.SHIFT -> when (shiftState) {
                 ShiftState.LOWER -> "⇧"
@@ -1621,6 +1673,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 val y = event.getY(0)
                 downTouchX = x
                 downTouchY = y
+                halfSwooshStartX = x
+                halfSwooshStartY = y
                 activePointerId = pId
                 val decision = antiTremorProcessor.onPointerDown(pId, x, y, timeMs, targetResolver)
                 applyParkinsonDecision(decision)
@@ -1655,6 +1709,26 @@ class KeyboardCanvasView @JvmOverloads constructor(
                         invalidate()
                     }
                     return true
+                }
+                // Vuốt ngang (Swoosh) trên chế độ Half-QWERTY (Release-to-Register) để đổi nửa trái/phải.
+                if (heightMode.isHalfQwertyMode &&
+                    antiTremorProcessor.mode == TouchRegistrationMode.RELEASE_TO_REGISTER &&
+                    !parkinsonDwellLocked &&
+                    !parkinsonTouchDebounced
+                ) {
+                    val dx = x - halfSwooshStartX
+                    val dy = y - halfSwooshStartY
+                    val swooshThreshold = dp(72f)
+                    if (abs(dx) >= swooshThreshold && abs(dx) > abs(dy) * 1.8f) {
+                        clearPendingRunnables()
+                        antiTremorProcessor.onCancel(timeMs)
+                        resetParkinsonGestureFields()
+                        hideFloatingPopupContent()
+                        val nextHalf = if (dx < 0f) KeyboardHalf.RIGHT else KeyboardHalf.LEFT
+                        switchParkinsonHalf(nextHalf, isManual = true)
+                        triggerHaptic(isLight = true)
+                        return true
+                    }
                 }
                 val decision = antiTremorProcessor.onPointerMove(activePointerId, x, y, timeMs, targetResolver)
                 applyParkinsonDecision(decision)
@@ -1776,7 +1850,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 hideFloatingPopupContent()
                 invalidate()
             }
-            TouchDecision.Cancelled, TouchDecision.ReleasedWithoutCommit -> {
+            is TouchDecision.RejectedShortTap, TouchDecision.Cancelled, TouchDecision.ReleasedWithoutCommit -> {
                 hideFloatingPopupContent()
                 invalidate()
             }
@@ -1873,6 +1947,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val listener = actionListener ?: return
         when (item.type) {
             KeyType.CHARACTER -> {
+                halfManualLockedUntilNextChar = false
                 if (item.output.length == 1) {
                     listener.onCharKey(item.output[0])
                     lastKeyWasWordChar = item.output[0].isLetterOrDigit()
@@ -1884,6 +1959,15 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 if (shiftChordPointerId == MotionEvent.INVALID_POINTER_ID) {
                     consumeSingleShiftIfNeeded()
                 }
+            }
+            KeyType.HALF_SWITCH -> {
+                val nextHalf = if (parkinsonActiveHalf == KeyboardHalf.LEFT) {
+                    KeyboardHalf.RIGHT
+                } else {
+                    KeyboardHalf.LEFT
+                }
+                switchParkinsonHalf(nextHalf, isManual = true)
+                return
             }
             KeyType.SPACE -> {
                 val now = SystemClock.uptimeMillis()
@@ -2004,6 +2088,56 @@ class KeyboardCanvasView @JvmOverloads constructor(
             if (item.bounds.contains(x, y)) return item
         }
         return null
+    }
+
+    /**
+     * Vùng chạm động (Venn-style +20% bias) dành riêng cho chế độ Parkinson:
+     * - Nếu chạm gọn trong lõi 60% giữa phím -> LUÔN chọn đúng phím đó (không bao giờ cướp phím bấm rõ ràng).
+     * - Chỉ khi chạm ở viền ngoài 20% hoặc khe giữa 2 phím -> ưu tiên nhẹ (+22% trọng số) cho ký tự
+     *   tiếng Việt có xác suất xuất hiện kế tiếp cao hơn.
+     */
+    private fun findParkinsonItemWithVennBias(x: Float, y: Float): KeyItem? {
+        val exact = findItemAt(x, y)
+        if (!parkinsonDynamicHitTargets || cachedNextCharWeights.isEmpty()) {
+            return exact
+        }
+        if (exact != null) {
+            if (exact.type != KeyType.CHARACTER || exact.output.length != 1) return exact
+            val insetX = exact.bounds.width() * 0.2f
+            val insetY = exact.bounds.height() * 0.2f
+            val inCore = x in (exact.bounds.left + insetX)..(exact.bounds.right - insetX) &&
+                y in (exact.bounds.top + insetY)..(exact.bounds.bottom - insetY)
+            if (inCore) return exact
+        }
+
+        val rowSlack = dp(8f)
+        var bestItem: KeyItem? = null
+        var bestScore = Float.MAX_VALUE
+        for (r in layout.keyRows.indices) {
+            val row = layout.keyRows[r]
+            if (row.isEmpty()) continue
+            val rowTop = row[0].bounds.top - rowSlack
+            val rowBottom = row[0].bounds.bottom + rowSlack
+            if (y < rowTop || y > rowBottom) continue
+            for (c in row.indices) {
+                val item = row[c]
+                if (item.type != KeyType.CHARACTER || item.output.length != 1) continue
+                val dist = abs(x - item.bounds.centerX())
+                if (dist > item.bounds.width() * 1.15f) continue
+                val ch = item.output[0].lowercaseChar()
+                val boost = cachedNextCharWeights[ch] ?: 0f
+                val effectiveScore = dist / (1f + 0.22f * boost)
+                if (effectiveScore < bestScore) {
+                    bestScore = effectiveScore
+                    bestItem = item
+                }
+            }
+            if (bestItem != null) {
+                // Nếu điểm chạm nằm trên phím chức năng (Shift/Backspace/Space/Enter) thì ưu tiên phím chức năng.
+                return if (exact != null && exact.type != KeyType.CHARACTER) exact else bestItem
+            }
+        }
+        return exact
     }
 
     /**

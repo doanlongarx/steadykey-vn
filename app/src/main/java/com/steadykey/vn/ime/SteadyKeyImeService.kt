@@ -28,6 +28,7 @@ import com.steadykey.vn.storage.DeviceProtectedPrefs
 import com.steadykey.vn.telex.AutoCapitalizer
 import com.steadykey.vn.telex.InputConnectionBridge
 import com.steadykey.vn.telex.LandscapeStagingBuffer
+import com.steadykey.vn.telex.VietnameseNextCharPredictor
 import com.steadykey.vn.telex.VietnameseTelexEngine
 import com.steadykey.vn.ui.SetupActivity
 
@@ -353,7 +354,10 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             heightMode = prefs.keyboardHeightMode,
             parkinsonRegistrationMode = prefs.parkinsonRegistrationMode,
             parkinsonDwellTimeMs = prefs.parkinsonDwellTimeMs,
-            parkinsonDebounceMs = prefs.parkinsonDebounceMs
+            parkinsonDebounceMs = prefs.parkinsonDebounceMs,
+            parkinsonMinTouchDurationMs = prefs.parkinsonMinTouchDurationMs,
+            parkinsonAutoSwitchHalf = prefs.parkinsonAutoSwitchHalf,
+            parkinsonDynamicHitTargets = prefs.parkinsonDynamicHitTargets
         )
         landscapePanelView?.applyTheme(
             themeMode = prefs.themeMode,
@@ -386,7 +390,25 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         refreshLandscapePanelAndEnterLabel()
         if (currentEditorInfo != null) {
             refreshAutoCapState()
+            refreshParkinsonPrediction()
         }
+    }
+
+    private fun refreshParkinsonPrediction() {
+        if (!::prefs.isInitialized || prefs.keyboardHeightMode.isFastNormalMode) return
+        val kv = keyboardView ?: return
+        val syllable = if (isLandscapeStagingActive()) {
+            VietnameseNextCharPredictor.extractCurrentSyllable(landscapeBuffer.fullText())
+        } else {
+            val composing = telexEngine.currentText()
+            if (composing.isNotEmpty()) {
+                composing
+            } else {
+                val before = currentInputConnection?.getTextBeforeCursor(20, 0)
+                VietnameseNextCharPredictor.extractCurrentSyllable(before)
+            }
+        }
+        kv.updateParkinsonPrediction(syllable)
     }
 
     private fun isAutoCapActiveForCurrentEditor(): Boolean {
@@ -447,12 +469,14 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             if (shouldCheckAutoCapAfterChar(char)) {
                 refreshAutoCapState()
             }
+            refreshParkinsonPrediction()
             return
         }
         inputBridge.commitCharacter(currentInputConnection, char)
         if (shouldCheckAutoCapAfterChar(char)) {
             refreshAutoCapState()
         }
+        refreshParkinsonPrediction()
     }
 
     private fun shouldCheckAutoCapAfterChar(char: Char): Boolean {
@@ -486,12 +510,14 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             landscapeBuffer.backspace()
             refreshLandscapePanelAndEnterLabel()
             refreshAutoCapState()
+            refreshParkinsonPrediction()
             return
         }
         inputBridge.backspace(currentInputConnection)
         if (!telexEngine.hasComposing()) {
             refreshAutoCapState()
         }
+        refreshParkinsonPrediction()
     }
 
     override fun onBackspaceWord() {
@@ -499,12 +525,14 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             landscapeBuffer.deletePreviousWord()
             refreshLandscapePanelAndEnterLabel()
             refreshAutoCapState()
+            refreshParkinsonPrediction()
             return
         }
         inputBridge.deletePreviousWord(currentInputConnection)
         if (!telexEngine.hasComposing()) {
             refreshAutoCapState()
         }
+        refreshParkinsonPrediction()
     }
 
     override fun onSpace() {
@@ -512,10 +540,12 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             landscapeBuffer.inputChar(' ')
             refreshLandscapePanelAndEnterLabel()
             refreshAutoCapState()
+            refreshParkinsonPrediction()
             return
         }
         inputBridge.commitCharacter(currentInputConnection, ' ')
         refreshAutoCapState()
+        refreshParkinsonPrediction()
     }
 
     override fun onEnter() {

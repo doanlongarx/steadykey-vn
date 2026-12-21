@@ -8,7 +8,10 @@ package com.steadykey.vn.storage
  */
 enum class KeyboardHeightMode(val prefValue: String, val displayLabel: String) {
     /** Phím lớn, khoảng cách rộng rãi để dễ bấm và giảm chạm trượt (mặc định). */
-    LARGE("large", "Phím lớn Parkinson (58dp – dễ bấm)"),
+    LARGE("large", "Phím lớn Parkinson (58dp – 10 phím/hàng)"),
+
+    /** Nửa bàn phím kiểu Swoosh: chỉ 5 phím/hàng (rộng gấp đôi), tự chuyển trái/phải. */
+    HALF_QWERTY("half_qwerty", "Parkinson Nửa bàn phím (Half-QWERTY – siêu to)"),
 
     /** Chiều cao gọn gàng và cách bấm nhanh như bàn phím thông thường. */
     STANDARD("standard", "Chiều cao thông thường (47dp – gõ nhanh)"),
@@ -18,7 +21,11 @@ enum class KeyboardHeightMode(val prefValue: String, val displayLabel: String) {
 
     /** True ở các chế độ gõ nhanh thông thường (không dùng hành vi Parkinson). */
     val isFastNormalMode: Boolean
-        get() = this != LARGE
+        get() = this == STANDARD || this == PIXEL
+
+    /** True khi đang dùng bố cục nửa bàn phím Half-QWERTY kiểu Swoosh cho Parkinson. */
+    val isHalfQwertyMode: Boolean
+        get() = this == HALF_QWERTY
 
     /** True khi đang dùng giao diện và cách hoạt động kiểu Pixel / Gboard. */
     val isPixelMode: Boolean
