@@ -357,7 +357,10 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             parkinsonDebounceMs = prefs.parkinsonDebounceMs,
             parkinsonMinTouchDurationMs = prefs.parkinsonMinTouchDurationMs,
             parkinsonAutoSwitchHalf = prefs.parkinsonAutoSwitchHalf,
-            parkinsonDynamicHitTargets = prefs.parkinsonDynamicHitTargets
+            parkinsonDynamicHitTargets = prefs.parkinsonDynamicHitTargets,
+            parkinsonBackspaceRepeatEnabled = prefs.parkinsonBackspaceRepeatEnabled,
+            parkinsonBackspaceHoldDelayMs = prefs.parkinsonBackspaceHoldDelayMs,
+            parkinsonBackspaceRepeatIntervalMs = prefs.parkinsonBackspaceRepeatIntervalMs
         )
         landscapePanelView?.applyTheme(
             themeMode = prefs.themeMode,

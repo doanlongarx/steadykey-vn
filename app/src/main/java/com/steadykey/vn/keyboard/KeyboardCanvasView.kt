@@ -110,6 +110,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var parkinsonActiveHalf: KeyboardHalf = KeyboardHalf.LEFT
     private var parkinsonAutoSwitchHalf: Boolean = true
     private var parkinsonDynamicHitTargets: Boolean = true
+    private var parkinsonBackspaceRepeatEnabled: Boolean = true
+    private var parkinsonBackspaceHoldDelayMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_HOLD_DELAY_MS
+    private var parkinsonBackspaceRepeatIntervalMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS
     private var halfManualLockedUntilNextChar: Boolean = false
     private var halfSwooshStartX: Float = 0f
     private var halfSwooshStartY: Float = 0f
@@ -212,12 +215,16 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     mainHandler.postDelayed(this, FAST_BACKSPACE_WORD_INTERVAL_MS)
                 }
             } else {
-                // Chế độ Parkinson (Release-to-Register): chỉ xóa TỐI ĐA 1 TỪ duy nhất khi giữ lâu (>= 1.1s),
-                // tuyệt đối KHÔNG lặp liên tục để tránh người cứng cơ/nhấc ngón chậm bị xóa mất cả câu.
-                if (!backspaceWordDeletedOnHold) {
+                // Chế độ Parkinson: ấn giữ liên tục sẽ xóa lặp từng KÝ TỰ một (không xóa theo từ để tránh mất cả câu)
+                // theo đúng độ trễ & tốc độ người dùng cài đặt.
+                if (parkinsonBackspaceRepeatEnabled) {
                     backspaceWordDeletedOnHold = true
-                    actionListener?.onBackspaceWord()
+                    actionListener?.onBackspace()
                     triggerHaptic(isLight = true)
+                    mainHandler.postDelayed(
+                        this,
+                        parkinsonBackspaceRepeatIntervalMs.toLong()
+                    )
                 }
             }
         }
@@ -339,7 +346,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
         parkinsonDebounceMs: Int = AntiTremorTouchProcessor.DEFAULT_DEBOUNCE_MS,
         parkinsonMinTouchDurationMs: Int = AntiTremorTouchProcessor.DEFAULT_MIN_TOUCH_DURATION_MS,
         parkinsonAutoSwitchHalf: Boolean = true,
-        parkinsonDynamicHitTargets: Boolean = true
+        parkinsonDynamicHitTargets: Boolean = true,
+        parkinsonBackspaceRepeatEnabled: Boolean = true,
+        parkinsonBackspaceHoldDelayMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_HOLD_DELAY_MS,
+        parkinsonBackspaceRepeatIntervalMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS
     ) {
         val sizeChanged = this.vietnameseRowVisible != vietnameseRowVisible || this.heightMode != heightMode
         this.themeMode = themeMode
@@ -350,6 +360,15 @@ class KeyboardCanvasView @JvmOverloads constructor(
         this.antiTremorProcessor.minTouchDurationMs = parkinsonMinTouchDurationMs
         this.parkinsonAutoSwitchHalf = parkinsonAutoSwitchHalf
         this.parkinsonDynamicHitTargets = parkinsonDynamicHitTargets
+        this.parkinsonBackspaceRepeatEnabled = parkinsonBackspaceRepeatEnabled
+        this.parkinsonBackspaceHoldDelayMs = parkinsonBackspaceHoldDelayMs.coerceIn(
+            DeviceProtectedPrefs.MIN_PARKINSON_BS_HOLD_DELAY_MS,
+            DeviceProtectedPrefs.MAX_PARKINSON_BS_HOLD_DELAY_MS
+        )
+        this.parkinsonBackspaceRepeatIntervalMs = parkinsonBackspaceRepeatIntervalMs.coerceIn(
+            DeviceProtectedPrefs.MIN_PARKINSON_BS_REPEAT_INTERVAL_MS,
+            DeviceProtectedPrefs.MAX_PARKINSON_BS_REPEAT_INTERVAL_MS
+        )
         this.keyTransparencyPercent = keyTransparencyPercent.coerceIn(0, 90)
         this.bgTransparencyPercent = bgTransparencyPercent.coerceIn(0, 100)
         this.pressHighlightEnabled = pressHighlightEnabled
@@ -1838,6 +1857,14 @@ class KeyboardCanvasView @JvmOverloads constructor(
                         mainHandler.removeCallbacks(quickSettingsLongPressRunnable)
                     }
                     activateKey(lockedKey, fromAccessibility = false, playFeedback = true)
+                    // Ở chế độ Dwell, nếu vẫn giữ nút Xóa sau khi khóa phím và đã bật xóa lặp,
+                    // tiếp tục xóa từng ký tự theo đúng độ trễ & tốc độ cài đặt.
+                    if (lockedKey.type == KeyType.BACKSPACE && parkinsonBackspaceRepeatEnabled) {
+                        mainHandler.postDelayed(
+                            backspaceRepeatRunnable,
+                            parkinsonBackspaceHoldDelayMs.toLong()
+                        )
+                    }
                 }
                 syncPopupOverlay()
                 invalidate()
@@ -1917,10 +1944,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     if (fast) FAST_LONG_PRESS_ALT_MS else LONG_PRESS_ALT_MS
                 )
             }
-            !isDwellMode && hit.type == KeyType.BACKSPACE -> {
+            !isDwellMode && hit.type == KeyType.BACKSPACE && (fast || parkinsonBackspaceRepeatEnabled) -> {
                 mainHandler.postDelayed(
                     backspaceRepeatRunnable,
-                    if (fast) FAST_BACKSPACE_INITIAL_DELAY_MS else PARKINSON_BACKSPACE_WORD_HOLD_MS
+                    if (fast) FAST_BACKSPACE_INITIAL_DELAY_MS else parkinsonBackspaceHoldDelayMs.toLong()
                 )
             }
             !heightMode.isPixelMode &&
@@ -2216,10 +2243,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
     )
 
     companion object {
-        // Thông số chế độ Parkinson (LARGE)
+        // Thông số chế độ Parkinson (LARGE / HALF_QWERTY)
         private const val LONG_PRESS_ALT_MS = 550L
         private const val LONG_PRESS_SETTINGS_MS = 500L
-        private const val PARKINSON_BACKSPACE_WORD_HOLD_MS = 1100L
         private const val DOUBLE_TAP_CAPS_MS = 500L
 
         // Thông số chế độ gõ nhanh cực tốc chuẩn Google Pixel (STANDARD / PIXEL)

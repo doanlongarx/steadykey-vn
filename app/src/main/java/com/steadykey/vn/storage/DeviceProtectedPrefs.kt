@@ -200,6 +200,38 @@ class DeviceProtectedPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_PARKINSON_DYNAMIC_HIT_TARGETS, value).apply()
         }
 
+    var parkinsonBackspaceRepeatEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PARKINSON_BS_REPEAT_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PARKINSON_BS_REPEAT_ENABLED, value).apply()
+        }
+
+    var parkinsonBackspaceHoldDelayMs: Int
+        get() = prefs.getInt(KEY_PARKINSON_BS_HOLD_DELAY_MS, DEFAULT_PARKINSON_BS_HOLD_DELAY_MS)
+            .coerceIn(MIN_PARKINSON_BS_HOLD_DELAY_MS, MAX_PARKINSON_BS_HOLD_DELAY_MS)
+        set(value) {
+            val snapped = snapStep(
+                value,
+                MIN_PARKINSON_BS_HOLD_DELAY_MS,
+                MAX_PARKINSON_BS_HOLD_DELAY_MS,
+                STEP_PARKINSON_BS_HOLD_DELAY_MS
+            )
+            prefs.edit().putInt(KEY_PARKINSON_BS_HOLD_DELAY_MS, snapped).apply()
+        }
+
+    var parkinsonBackspaceRepeatIntervalMs: Int
+        get() = prefs.getInt(KEY_PARKINSON_BS_REPEAT_INTERVAL_MS, DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS)
+            .coerceIn(MIN_PARKINSON_BS_REPEAT_INTERVAL_MS, MAX_PARKINSON_BS_REPEAT_INTERVAL_MS)
+        set(value) {
+            val snapped = snapStep(
+                value,
+                MIN_PARKINSON_BS_REPEAT_INTERVAL_MS,
+                MAX_PARKINSON_BS_REPEAT_INTERVAL_MS,
+                STEP_PARKINSON_BS_REPEAT_INTERVAL_MS
+            )
+            prefs.edit().putInt(KEY_PARKINSON_BS_REPEAT_INTERVAL_MS, snapped).apply()
+        }
+
     private fun snapStep(value: Int, min: Int, max: Int, step: Int): Int {
         val clamped = value.coerceIn(min, max)
         val steps = Math.round((clamped - min).toFloat() / step.toFloat())
@@ -281,6 +313,19 @@ class DeviceProtectedPrefs(context: Context) {
         const val KEY_PARKINSON_MIN_TOUCH_MS = "parkinson_min_touch_duration_ms"
         const val KEY_PARKINSON_AUTO_SWITCH_HALF = "parkinson_auto_switch_half"
         const val KEY_PARKINSON_DYNAMIC_HIT_TARGETS = "parkinson_dynamic_hit_targets"
+        const val KEY_PARKINSON_BS_REPEAT_ENABLED = "parkinson_backspace_repeat_enabled"
+        const val KEY_PARKINSON_BS_HOLD_DELAY_MS = "parkinson_backspace_hold_delay_ms"
+        const val KEY_PARKINSON_BS_REPEAT_INTERVAL_MS = "parkinson_backspace_repeat_interval_ms"
+
+        const val MIN_PARKINSON_BS_HOLD_DELAY_MS = 300
+        const val MAX_PARKINSON_BS_HOLD_DELAY_MS = 1500
+        const val STEP_PARKINSON_BS_HOLD_DELAY_MS = 50
+        const val DEFAULT_PARKINSON_BS_HOLD_DELAY_MS = 600
+
+        const val MIN_PARKINSON_BS_REPEAT_INTERVAL_MS = 120
+        const val MAX_PARKINSON_BS_REPEAT_INTERVAL_MS = 1000
+        const val STEP_PARKINSON_BS_REPEAT_INTERVAL_MS = 20
+        const val DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS = 360
         const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val RECENT_SEPARATOR = "\u001F"
         private const val MAX_RECENT_EMOJIS = 28

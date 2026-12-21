@@ -78,9 +78,12 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var tileParkinsonRegMode: QuickTileViews
     private lateinit var tileParkinsonDynamicHit: QuickTileViews
     private lateinit var tileParkinsonAutoSwitch: QuickTileViews
+    private lateinit var tileParkinsonBsRepeat: QuickTileViews
     private lateinit var dwellSlider: PillSliderView
     private lateinit var debounceSlider: PillSliderView
     private lateinit var minTouchSlider: PillSliderView
+    private lateinit var bsHoldDelaySlider: PillSliderView
+    private lateinit var bsRepeatSpeedSlider: PillSliderView
     private lateinit var parkinsonDwellHint: TextView
 
     private lateinit var btnTogglePressHighlight: TextView
@@ -499,6 +502,49 @@ class SetupActivity : AppCompatActivity() {
             refreshAllTiles()
         }
         parkinsonCard.addView(createTwoColumnRow(tileParkinsonDynamicHit.root, tileParkinsonAutoSwitch.root))
+        parkinsonCard.addView(space(10))
+
+        tileParkinsonBsRepeat = createQuickTile("⌫", "Xóa liên tục khi ấn giữ", "") {
+            prefs.parkinsonBackspaceRepeatEnabled = !prefs.parkinsonBackspaceRepeatEnabled
+            refreshAllTiles()
+        }
+        parkinsonCard.addView(tileParkinsonBsRepeat.root)
+        parkinsonCard.addView(space(10))
+
+        bsHoldDelaySlider = PillSliderView(
+            context = this,
+            title = "Độ trễ bắt đầu xóa lặp",
+            minValue = DeviceProtectedPrefs.MIN_PARKINSON_BS_HOLD_DELAY_MS,
+            maxValue = DeviceProtectedPrefs.MAX_PARKINSON_BS_HOLD_DELAY_MS,
+            initialValue = prefs.parkinsonBackspaceHoldDelayMs,
+            valueFormatter = { v -> "${v}ms" }
+        ).apply {
+            onValueChanged = { value, fromUser ->
+                if (fromUser) prefs.parkinsonBackspaceHoldDelayMs = value
+            }
+        }
+        parkinsonCard.addView(
+            bsHoldDelaySlider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+        )
+        parkinsonCard.addView(space(10))
+
+        bsRepeatSpeedSlider = PillSliderView(
+            context = this,
+            title = "Tốc độ xóa từng ký tự",
+            minValue = DeviceProtectedPrefs.MIN_PARKINSON_BS_REPEAT_INTERVAL_MS,
+            maxValue = DeviceProtectedPrefs.MAX_PARKINSON_BS_REPEAT_INTERVAL_MS,
+            initialValue = prefs.parkinsonBackspaceRepeatIntervalMs,
+            valueFormatter = { v -> "${v}ms/chữ" }
+        ).apply {
+            onValueChanged = { value, fromUser ->
+                if (fromUser) prefs.parkinsonBackspaceRepeatIntervalMs = value
+            }
+        }
+        parkinsonCard.addView(
+            bsRepeatSpeedSlider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+        )
         container.addView(parkinsonCard)
         container.addView(space(12))
 
@@ -646,6 +692,18 @@ class SetupActivity : AppCompatActivity() {
             active = prefs.parkinsonAutoSwitchHalf,
             subtitle = if (prefs.parkinsonAutoSwitchHalf) "Half-QWERTY tự đoán" else "Đổi tay (◀/▶)"
         )
+        val bsRepeatOn = prefs.parkinsonBackspaceRepeatEnabled
+        updateTile(
+            tileParkinsonBsRepeat,
+            active = bsRepeatOn,
+            subtitle = if (bsRepeatOn) {
+                "Bật • chờ ${prefs.parkinsonBackspaceHoldDelayMs}ms, xóa ${prefs.parkinsonBackspaceRepeatIntervalMs}ms/chữ"
+            } else {
+                "Tắt • mỗi lần chạm xóa đúng 1 ký tự"
+            }
+        )
+        bsHoldDelaySlider.isEnabled = bsRepeatOn
+        bsRepeatSpeedSlider.isEnabled = bsRepeatOn
         val badgeColor = prefs.pressHighlightColor.bgColorOrNull()
         if (prefs.pressHighlightEnabled && badgeColor != null) {
             tilePressColor.badge.background = GradientDrawable().apply {
