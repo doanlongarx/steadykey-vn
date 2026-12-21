@@ -233,7 +233,7 @@ class AntiTremorTouchProcessor(
             winner != null && !winner.supportsDwell
 
         val shouldCommit = winner != null && (mode == TouchRegistrationMode.RELEASE_TO_REGISTER || canCommitFromDwellFallback)
-        if (shouldCommit && winner != null) {
+        if (shouldCommit) {
             lastCommittedKeyNormalized = normalizeKeyCode(winner.code)
             lastReleaseTimeMs = timeMs
             clearGestureState()

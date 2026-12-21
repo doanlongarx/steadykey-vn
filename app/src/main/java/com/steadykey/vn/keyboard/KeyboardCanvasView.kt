@@ -203,10 +203,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     mainHandler.postDelayed(this, FAST_BACKSPACE_WORD_INTERVAL_MS)
                 }
             } else {
-                backspaceWordDeletedOnHold = true
-                actionListener?.onBackspaceWord()
-                triggerHaptic(isLight = true)
-                mainHandler.postDelayed(this, BACKSPACE_REPEAT_INTERVAL_MS)
+                // Chế độ Parkinson (Release-to-Register): chỉ xóa TỐI ĐA 1 TỪ duy nhất khi giữ lâu (>= 1.1s),
+                // tuyệt đối KHÔNG lặp liên tục để tránh người cứng cơ/nhấc ngón chậm bị xóa mất cả câu.
+                if (!backspaceWordDeletedOnHold) {
+                    backspaceWordDeletedOnHold = true
+                    actionListener?.onBackspaceWord()
+                    triggerHaptic(isLight = true)
+                }
             }
         }
     }
@@ -1048,11 +1051,20 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun computePopupRect(key: KeyItem, showingAlts: Boolean) {
         val landscape = isLandscape()
-        val popupHeight = dp(if (landscape) 44f else 58f)
-        val popupWidth = if (showingAlts && key.alternates.isNotEmpty()) {
-            dp(if (landscape) 48f else 56f) * key.alternates.size + dp(8f)
-        } else {
-            max(key.bounds.width() * 1.32f, dp(if (landscape) 48f else 56f))
+        val popupHeight = dp(if (landscape) 48f else 62f)
+        val popupWidth = when {
+            showingAlts && key.alternates.isNotEmpty() -> {
+                dp(if (landscape) 48f else 56f) * key.alternates.size + dp(8f)
+            }
+            key.type != KeyType.CHARACTER -> {
+                // Giữ popup gọn dạng vuông/viên nang cho phím rộng (Space, Enter, Shift, Backspace)
+                // để vòng tròn tiến trình Dwell luôn tròn đều và không quá khổ.
+                val label = popupDisplayLabel(key)
+                if (label.length >= 3) dp(if (landscape) 64f else 78f) else dp(if (landscape) 50f else 64f)
+            }
+            else -> {
+                max(key.bounds.width() * 1.32f, dp(if (landscape) 48f else 56f))
+            }
         }
         val left = (key.bounds.centerX() - popupWidth / 2f).coerceIn(dp(4f), (width - popupWidth - dp(4f)).coerceAtLeast(dp(4f)))
         val bottom = key.bounds.top - dp(if (landscape) 4f else 6f)
@@ -1129,7 +1141,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     width = popupRect.width(),
                     height = popupRect.height(),
                     palette = palette,
-                    label = key.label,
+                    label = popupDisplayLabel(key),
                     progress = popupProgress,
                     landscapeCompact = landscape,
                     scale = currentPopupScale(SystemClock.uptimeMillis())
@@ -1189,10 +1201,17 @@ class KeyboardCanvasView @JvmOverloads constructor(
             canvas.drawArc(ringRect, -90f, 360f * popupProgress, false, ringPaint)
         }
 
+        val displayLabel = popupDisplayLabel(key)
+        val baseSize = if (landscape) 24f else 32f
+        val adjustedSize = when {
+            displayLabel.length >= 4 -> baseSize * 0.56f
+            displayLabel.length >= 2 -> baseSize * 0.66f
+            else -> baseSize
+        }
         popupTextPaint.typeface = if (palette.isPixelStyle) normalTypeface else boldTypeface
-        popupTextPaint.textSize = sp(if (landscape) 24f else 32f)
+        popupTextPaint.textSize = sp(adjustedSize)
         popupTextPaint.color = palette.popupText
-        drawCenteredText(canvas, key.label, popupRect, popupTextPaint)
+        drawCenteredText(canvas, displayLabel, popupRect, popupTextPaint)
 
         if (needScale) {
             canvas.restore()
@@ -1258,8 +1277,28 @@ class KeyboardCanvasView @JvmOverloads constructor(
         canvas.drawText(text, rect.centerX(), baseline, paint)
     }
 
+    private fun popupDisplayLabel(key: KeyItem): String {
+        return when (key.type) {
+            KeyType.SPACE -> "␣"
+            KeyType.BACKSPACE -> "⌫"
+            KeyType.ENTER -> key.label.ifEmpty { "↵" }
+            KeyType.SHIFT -> when (shiftState) {
+                ShiftState.LOWER -> "⇧"
+                ShiftState.SHIFTED -> "⬆"
+                ShiftState.CAPS_LOCK -> "⇪"
+            }
+            else -> key.label
+        }
+    }
+
     private fun shouldShowPopup(key: KeyItem): Boolean {
-        return key.type == KeyType.CHARACTER
+        if (key.type == KeyType.CHARACTER) return true
+        // Ở chế độ Parkinson Dwell, hiển thị ô popup + vòng xoay tiến trình trên MỌI phím dùng Dwell
+        // (Space, Enter, Shift, Backspace, các nút công cụ...).
+        if (!heightMode.isFastNormalMode && antiTremorProcessor.mode == TouchRegistrationMode.DWELL) {
+            return key.toTouchTarget().supportsDwell
+        }
+        return false
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1804,10 +1843,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     if (fast) FAST_LONG_PRESS_ALT_MS else LONG_PRESS_ALT_MS
                 )
             }
-            hit.type == KeyType.BACKSPACE -> {
+            !isDwellMode && hit.type == KeyType.BACKSPACE -> {
                 mainHandler.postDelayed(
                     backspaceRepeatRunnable,
-                    if (fast) FAST_BACKSPACE_INITIAL_DELAY_MS else BACKSPACE_INITIAL_DELAY_MS
+                    if (fast) FAST_BACKSPACE_INITIAL_DELAY_MS else PARKINSON_BACKSPACE_WORD_HOLD_MS
                 )
             }
             !heightMode.isPixelMode &&
@@ -2046,8 +2085,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         // Thông số chế độ Parkinson (LARGE)
         private const val LONG_PRESS_ALT_MS = 550L
         private const val LONG_PRESS_SETTINGS_MS = 500L
-        private const val BACKSPACE_INITIAL_DELAY_MS = 480L
-        private const val BACKSPACE_REPEAT_INTERVAL_MS = 320L
+        private const val PARKINSON_BACKSPACE_WORD_HOLD_MS = 1100L
         private const val DOUBLE_TAP_CAPS_MS = 500L
 
         // Thông số chế độ gõ nhanh cực tốc chuẩn Google Pixel (STANDARD / PIXEL)

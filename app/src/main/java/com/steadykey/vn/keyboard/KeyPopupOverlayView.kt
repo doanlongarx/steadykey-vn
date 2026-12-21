@@ -173,7 +173,13 @@ class KeyPopupOverlayView(context: Context) : View(context) {
                 canvas.drawArc(ringRect, -90f, 360f * popupProgress, false, ringPaint)
             }
 
-            textPaint.textSize = sp(if (isLandscapeCompact) 24f else 32f)
+            val baseSize = if (isLandscapeCompact) 24f else 32f
+            val adjustedSize = when {
+                previewLabel.length >= 4 -> baseSize * 0.56f
+                previewLabel.length >= 2 -> baseSize * 0.66f
+                else -> baseSize
+            }
+            textPaint.textSize = sp(adjustedSize)
             textPaint.color = palette.popupText
             drawCenteredText(canvas, previewLabel, bgRect)
         }
