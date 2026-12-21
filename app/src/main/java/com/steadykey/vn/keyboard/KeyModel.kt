@@ -57,4 +57,5 @@ interface KeyboardActionListener {
     fun onOpenSettings()
     fun onOpenEmojiPicker() {}
     fun onCursorMove(steps: Int) {}
+    fun onDoubleSpacePeriod() {}
 }

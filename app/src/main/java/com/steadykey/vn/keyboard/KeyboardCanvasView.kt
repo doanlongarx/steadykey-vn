@@ -10,16 +10,16 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.PopupWindow
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -98,21 +98,29 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var shiftChordPointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeKey: KeyItem? = null
+    private var downTouchX: Float = 0f
+    private var downTouchY: Float = 0f
     private var feedbackGivenOnDown: Boolean = false
     private var isShowingAlternates: Boolean = false
     private var selectedAlternateIndex: Int = 0
     private var popupProgress: Float = 0f
+    private var popupStartMs: Long = 0L
+    private var lingeringKey: KeyItem? = null
+    private var lastSpaceTapMs: Long = 0L
+    private var lastKeyWasWordChar: Boolean = false
     private var spaceDownX: Float = 0f
     private var lastCursorStepX: Float = 0f
     private var isSpaceCursorDragging: Boolean = false
     private var backspaceFastTickCount: Int = 0
     private var useFloatingPopup: Boolean = false
+    private var stripAnchorY: Int = Int.MIN_VALUE
+    private var stripHeightPx: Int = 0
     private val windowLocation = IntArray(2)
     private val popupOverlayView = KeyPopupOverlayView(context)
     private val floatingPopupWindow = PopupWindow(
         popupOverlayView,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
+        1,
+        1,
         false
     ).apply {
         isTouchable = false
@@ -120,6 +128,20 @@ class KeyboardCanvasView @JvmOverloads constructor(
         isClippingEnabled = false
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         animationStyle = 0
+    }
+
+    // Hiệu ứng vệt sáng mờ dần (after-glow) 90ms kiểu Google Pixel khi nhả phím.
+    private val fadingKeyIds = IntArray(FADE_SLOTS) { -1 }
+    private val fadingKeyStartMs = LongArray(FADE_SLOTS)
+    private var fadeWriteIndex = 0
+    private val fadeOverlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var hasActiveFade: Boolean = false
+
+    private val popupLingerRunnable = Runnable {
+        lingeringKey = null
+        popupOverlayView.clearStrip()
+        useFloatingPopup = false
+        invalidate()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -173,7 +195,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private val hapticHelper = HapticFeedbackHelper(context)
-    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val accessibilityManager: AccessibilityManager? =
+        context.getSystemService(AccessibilityManager::class.java)
 
     // Pre-allocated Paint/RectF objects: tuyệt đối KHÔNG cấp phát trong onDraw().
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -320,6 +343,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     fun onOrientationChanged() {
         cancelActiveTouch()
+        dismissFloatingPopup()
         rebuildLayout(width)
         requestLayout()
         invalidate()
@@ -463,7 +487,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
             isPixelMode = heightMode.isPixelMode,
             showEmojiKey = heightMode.isFastNormalMode
         )
-        accessibilityHelper.invalidateRoot()
+        if (accessibilityManager?.isTouchExplorationEnabled == true) {
+            accessibilityHelper.invalidateRoot()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -526,7 +552,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
         }
 
-        // 4. Vẽ các hàng phím chính.
+        // 4. Vẽ các hàng phím chính + vệt sáng mờ kiểu Google Pixel sau khi nhả phím.
+        val nowMs = SystemClock.uptimeMillis()
+        hasActiveFade = false
         val isPebble = palette.isPebbleStyle
         val keyCornerRadius = cornerRadius
         val dotRadius = dp(2.8f)
@@ -544,6 +572,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     else -> keyCornerRadius
                 }
                 drawKeyBackground(canvas, item, isPressed, itemCornerRadius)
+
+                // Vệt mờ sau khi nhả phím (after-glow) giống Google Pixel ở chế độ gõ nhanh.
+                if (heightMode.isFastNormalMode && palette.pressHighlightEnabled && !isPressed) {
+                    val fadeAlpha = computeKeyFadeAlpha(item.id, nowMs)
+                    if (fadeAlpha > 0) {
+                        hasActiveFade = true
+                        fadeOverlayPaint.color = Color.argb(
+                            (Color.alpha(palette.keyPressedBg) * fadeAlpha / 255f).toInt(),
+                            Color.red(palette.keyPressedBg),
+                            Color.green(palette.keyPressedBg),
+                            Color.blue(palette.keyPressedBg)
+                        )
+                        canvas.drawRoundRect(item.bounds, itemCornerRadius, itemCornerRadius, fadeOverlayPaint)
+                    }
+                }
 
                 val fgColor = resolveKeyTextColor(item, isPressed)
                 if (item.type == KeyType.EMOJI) {
@@ -623,15 +666,61 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
         }
 
-        // 5. Vẽ popup phóng to trực tiếp trên Canvas (trừ khi đang hiển thị bằng PopupWindow nổi phía trên hàng đầu).
-        val pressed = activeKey
-        if (pressed != null && shouldShowPopup(pressed) && !useFloatingPopup) {
-            if (isShowingAlternates && pressed.alternates.isNotEmpty()) {
-                drawAlternatesPopup(canvas, pressed)
+        // 5. Vẽ popup phóng to trực tiếp trên Canvas (trừ khi đang hiển thị bằng dải PopupWindow nổi phía trên hàng đầu).
+        val popupKey = activeKey ?: lingeringKey
+        var animatingPopup = false
+        if (popupKey != null && shouldShowPopup(popupKey) && !useFloatingPopup) {
+            if (isShowingAlternates && popupKey.alternates.isNotEmpty() && activeKey != null) {
+                drawAlternatesPopup(canvas, popupKey)
             } else {
-                drawPreviewPopup(canvas, pressed)
+                val scale = currentPopupScale(nowMs)
+                if (scale < 0.999f) animatingPopup = true
+                drawPreviewPopup(canvas, popupKey, scale)
+            }
+        } else if (popupKey != null && shouldShowPopup(popupKey) && useFloatingPopup && !isShowingAlternates) {
+            val scale = currentPopupScale(nowMs)
+            if (scale < 0.999f) {
+                animatingPopup = true
+                syncPopupOverlay()
             }
         }
+
+        if (hasActiveFade || animatingPopup) {
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun recordFadingKey(keyId: Int) {
+        if (!heightMode.isFastNormalMode || !palette.pressHighlightEnabled) return
+        fadingKeyIds[fadeWriteIndex] = keyId
+        fadingKeyStartMs[fadeWriteIndex] = SystemClock.uptimeMillis()
+        fadeWriteIndex = (fadeWriteIndex + 1) % FADE_SLOTS
+    }
+
+    private fun computeKeyFadeAlpha(keyId: Int, nowMs: Long): Int {
+        var maxAlpha = 0
+        for (i in 0 until FADE_SLOTS) {
+            if (fadingKeyIds[i] == keyId) {
+                val elapsed = nowMs - fadingKeyStartMs[i]
+                if (elapsed in 0L until KEY_FADE_DURATION_MS) {
+                    val alpha = ((1f - elapsed.toFloat() / KEY_FADE_DURATION_MS) * 195f).toInt()
+                    if (alpha > maxAlpha) maxAlpha = alpha
+                } else {
+                    fadingKeyIds[i] = -1
+                }
+            }
+        }
+        return maxAlpha
+    }
+
+    private fun currentPopupScale(nowMs: Long): Float {
+        if (!heightMode.isFastNormalMode) return 1f
+        val elapsed = nowMs - popupStartMs
+        if (elapsed >= POPUP_SCALE_DURATION_MS || elapsed < 0L) return 1f
+        val t = elapsed.toFloat() / POPUP_SCALE_DURATION_MS
+        // Ease-out nhẹ từ 0.88 -> 1.0 giống Pixel pop-in.
+        val eased = 1f - (1f - t) * (1f - t)
+        return 0.88f + 0.12f * eased
     }
 
     private fun drawKeyBackground(
@@ -912,53 +1001,93 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun syncPopupOverlay() {
-        val key = activeKey
+        val key = activeKey ?: lingeringKey
         if (key == null || !shouldShowPopup(key) || width <= 0) {
-            dismissFloatingPopup()
+            hideFloatingPopupContent()
             return
         }
-        val showingAlts = isShowingAlternates && key.alternates.isNotEmpty()
+        val showingAlts = isShowingAlternates && key.alternates.isNotEmpty() && activeKey != null
         computePopupRect(key, showingAlts)
 
-        // Khi popup vượt lên trên mép trên View (hàng phím đầu), dùng PopupWindow nổi để không cắt popup
-        // và không cần tạo vùng đệm làm mờ thừa phía trên bàn phím.
+        // Khi popup vượt lên trên mép trên View (hàng phím đầu), vẽ trong 1 dải PopupWindow toàn chiều rộng
+        // tái sử dụng (ZERO WindowManager IPC giữa các phím bấm!).
         if (popupRect.top < dp(2f) && isAttachedToWindow && windowToken != null) {
-            useFloatingPopup = true
             val landscape = isLandscape()
-            if (showingAlts) {
-                popupOverlayView.updateAlternates(palette, key.alternates, selectedAlternateIndex, landscape)
-            } else {
-                popupOverlayView.updatePreview(palette, key.label, popupProgress, landscape)
-            }
+            val desiredStripH = dp(if (landscape) 54f else 68f).toInt()
+            val stripOverlap = dp(4f).toInt()
             getLocationInWindow(windowLocation)
-            val popW = popupRect.width().toInt().coerceAtLeast(1)
-            val popH = popupRect.height().toInt().coerceAtLeast(1)
-            val screenX = windowLocation[0] + popupRect.left.toInt()
-            val screenY = windowLocation[1] + popupRect.top.toInt()
-            if (floatingPopupWindow.isShowing) {
-                floatingPopupWindow.update(screenX, screenY, popW, popH)
-            } else {
-                floatingPopupWindow.width = popW
-                floatingPopupWindow.height = popH
-                runCatching {
-                    floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, screenX, screenY)
+            val desiredTopY = windowLocation[1] - desiredStripH + stripOverlap
+
+            if (!floatingPopupWindow.isShowing || stripHeightPx != desiredStripH || stripAnchorY != desiredTopY) {
+                stripHeightPx = desiredStripH
+                stripAnchorY = desiredTopY
+                if (floatingPopupWindow.isShowing) {
+                    runCatching {
+                        floatingPopupWindow.update(windowLocation[0], desiredTopY, width, desiredStripH)
+                    }
+                } else {
+                    floatingPopupWindow.width = width
+                    floatingPopupWindow.height = desiredStripH
+                    runCatching {
+                        floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, windowLocation[0], desiredTopY)
+                    }
                 }
             }
+
+            useFloatingPopup = true
+            val bottomInStrip = (desiredStripH - stripOverlap) + popupRect.bottom
+            if (showingAlts) {
+                popupOverlayView.updateStripAlternates(
+                    left = popupRect.left,
+                    bottom = bottomInStrip,
+                    width = popupRect.width(),
+                    height = popupRect.height(),
+                    palette = palette,
+                    alternates = key.alternates,
+                    selectedIndex = selectedAlternateIndex,
+                    landscapeCompact = landscape
+                )
+            } else {
+                popupOverlayView.updateStripPreview(
+                    left = popupRect.left,
+                    bottom = bottomInStrip,
+                    width = popupRect.width(),
+                    height = popupRect.height(),
+                    palette = palette,
+                    label = key.label,
+                    progress = popupProgress,
+                    landscapeCompact = landscape,
+                    scale = currentPopupScale(SystemClock.uptimeMillis())
+                )
+            }
         } else {
-            dismissFloatingPopup()
+            hideFloatingPopupContent()
         }
+    }
+
+    private fun hideFloatingPopupContent() {
+        useFloatingPopup = false
+        popupOverlayView.clearStrip()
     }
 
     private fun dismissFloatingPopup() {
         useFloatingPopup = false
+        stripAnchorY = Int.MIN_VALUE
+        popupOverlayView.clearStrip()
         if (floatingPopupWindow.isShowing) {
             runCatching { floatingPopupWindow.dismiss() }
         }
     }
 
-    private fun drawPreviewPopup(canvas: Canvas, key: KeyItem) {
+    private fun drawPreviewPopup(canvas: Canvas, key: KeyItem, scale: Float = 1f) {
         val landscape = isLandscape()
         computePopupRect(key, showingAlts = false)
+
+        val needScale = scale < 0.999f
+        if (needScale) {
+            canvas.save()
+            canvas.scale(scale, scale, popupRect.centerX(), popupRect.bottom)
+        }
 
         fillPaint.color = palette.popupBg
         val popupCorner = dp(if (palette.isPixelStyle) 14f else 12f)
@@ -987,6 +1116,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
         popupTextPaint.textSize = sp(if (landscape) 24f else 32f)
         popupTextPaint.color = palette.popupText
         drawCenteredText(canvas, key.label, popupRect, popupTextPaint)
+
+        if (needScale) {
+            canvas.restore()
+        }
     }
 
     private fun drawAlternatesPopup(canvas: Canvas, key: KeyItem) {
@@ -1085,13 +1218,14 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     return true
                 }
 
-                // Multi-touch rollover: gõ nhanh 2 ngón không bị nuốt chữ.
+                // Multi-touch rollover: gõ nhanh 2 ngón không bị nuốt chữ (kể cả khi chuyển sang Backspace/Enter/Emoji).
                 if (current != null &&
                     (current.type == KeyType.CHARACTER || current.type == KeyType.SPACE) &&
                     !isShowingAlternates &&
                     !isSpaceCursorDragging
                 ) {
                     clearPendingRunnables()
+                    recordFadingKey(current.id)
                     activateKey(current, fromAccessibility = false, playFeedback = !feedbackGivenOnDown)
                     activePointerId = newId
                     handlePointerDown(newX, newY, fromRollover = true)
@@ -1143,6 +1277,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun handlePointerDown(x: Float, y: Float, fromRollover: Boolean = false) {
         clearPendingRunnables()
+        mainHandler.removeCallbacks(popupLingerRunnable)
+        lingeringKey = null
         isShowingAlternates = false
         selectedAlternateIndex = 0
         backspaceWordDeletedOnHold = false
@@ -1151,6 +1287,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
         popupProgress = 0f
+        downTouchX = x
+        downTouchY = y
+        popupStartMs = SystemClock.uptimeMillis()
 
         val hit = findItemForTouch(x, y)
         activeKey = hit
@@ -1210,10 +1349,22 @@ class KeyboardCanvasView @JvmOverloads constructor(
             return
         }
 
+        // Chế độ gõ nhanh: giữ khóa phím khi ngón chỉ lắc nhẹ (< 18dp) để không bị nhảy nhầm phím lúc gõ nhanh.
+        if (heightMode.isFastNormalMode && current != null) {
+            val dx = x - downTouchX
+            val dy = y - downTouchY
+            if (dx * dx + dy * dy < dp(18f) * dp(18f)) {
+                return
+            }
+        }
+
         val hit = findItemForTouch(x, y)
         if (hit?.id != current?.id) {
             clearPendingRunnables()
             activeKey = hit
+            downTouchX = x
+            downTouchY = y
+            popupStartMs = SystemClock.uptimeMillis()
             if (hit != null) {
                 if (hit.type == KeyType.SPACE) {
                     spaceDownX = x
@@ -1247,33 +1398,54 @@ class KeyboardCanvasView @JvmOverloads constructor(
         quickSettingsOpenedOnHold = false
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
-        dismissFloatingPopup()
 
         if (key != null) {
+            recordFadingKey(key.id)
             if (openedSettings || wasSpaceDragging) {
-                // Đã mở thanh cài đặt nhanh hoặc vừa vuốt con trỏ trên phím Space.
+                hideFloatingPopupContent()
             } else if (showingAlts && key.alternates.isNotEmpty()) {
+                hideFloatingPopupContent()
                 val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
                 if (needFeedback) triggerFeedback()
                 if (chosen.length == 1) {
                     actionListener?.onCharKey(chosen[0])
+                    lastKeyWasWordChar = chosen[0].isLetterOrDigit()
                 } else {
                     actionListener?.onDirectText(chosen)
+                    lastKeyWasWordChar = false
                 }
                 consumeSingleShiftIfNeeded()
                 if (!heightMode.isPixelMode) hideQuickSettings()
             } else if (key.type == KeyType.BACKSPACE && (wordDeleted || fastTicks > 0)) {
-                // Đã xóa lặp trong lúc nhấn giữ, không xóa thêm 1 ký tự lúc nhả tay.
+                hideFloatingPopupContent()
             } else {
-                val releaseKey = findItemForTouch(x, y) ?: key
+                // Ở chế độ gõ nhanh, ưu tiên phím đã chọn lúc chạm xuống để không bị trượt phím lúc nhả tay.
+                val releaseKey = if (heightMode.isFastNormalMode) {
+                    key
+                } else {
+                    findItemForTouch(x, y) ?: key
+                }
                 activateKey(releaseKey, fromAccessibility = false, playFeedback = needFeedback)
+
+                // Giữ popup thoáng ~35ms kiểu Google Pixel rồi tự tắt (bị hủy ngay nếu gõ tiếp).
+                if (heightMode.isFastNormalMode && shouldShowPopup(releaseKey) && !showingAlts) {
+                    lingeringKey = releaseKey
+                    mainHandler.removeCallbacks(popupLingerRunnable)
+                    mainHandler.postDelayed(popupLingerRunnable, POPUP_LINGER_MS)
+                } else {
+                    hideFloatingPopupContent()
+                }
             }
+        } else {
+            hideFloatingPopupContent()
         }
         invalidate()
     }
 
     private fun cancelActiveTouch() {
         clearPendingRunnables()
+        mainHandler.removeCallbacks(popupLingerRunnable)
+        lingeringKey = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         shiftChordPointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
@@ -1284,7 +1456,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         quickSettingsOpenedOnHold = false
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
-        dismissFloatingPopup()
+        hideFloatingPopupContent()
         invalidate()
     }
 
@@ -1328,16 +1500,39 @@ class KeyboardCanvasView @JvmOverloads constructor(
             KeyType.CHARACTER -> {
                 if (item.output.length == 1) {
                     listener.onCharKey(item.output[0])
+                    lastKeyWasWordChar = item.output[0].isLetterOrDigit()
                 } else {
                     listener.onDirectText(item.output)
+                    lastKeyWasWordChar = false
                 }
+                lastSpaceTapMs = 0L
                 if (shiftChordPointerId == MotionEvent.INVALID_POINTER_ID) {
                     consumeSingleShiftIfNeeded()
                 }
             }
-            KeyType.SPACE -> listener.onSpace()
-            KeyType.BACKSPACE -> listener.onBackspace()
-            KeyType.ENTER -> listener.onEnter()
+            KeyType.SPACE -> {
+                val now = SystemClock.uptimeMillis()
+                if (heightMode.isFastNormalMode && lastKeyWasWordChar &&
+                    now - lastSpaceTapMs in 1L..DOUBLE_SPACE_PERIOD_MS
+                ) {
+                    listener.onDoubleSpacePeriod()
+                    lastSpaceTapMs = 0L
+                    lastKeyWasWordChar = false
+                } else {
+                    listener.onSpace()
+                    lastSpaceTapMs = now
+                }
+            }
+            KeyType.BACKSPACE -> {
+                listener.onBackspace()
+                lastSpaceTapMs = 0L
+                lastKeyWasWordChar = false
+            }
+            KeyType.ENTER -> {
+                listener.onEnter()
+                lastSpaceTapMs = 0L
+                lastKeyWasWordChar = false
+            }
             KeyType.SHIFT -> {
                 val now = System.currentTimeMillis()
                 val doubleTapWindow = if (heightMode.isFastNormalMode) {
@@ -1463,7 +1658,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private fun triggerFeedback() {
         triggerHaptic(isLight = false)
         if (soundEnabled) {
-            audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.7f)
+            hapticHelper.playKeySound(0.7f)
         }
     }
 
@@ -1493,6 +1688,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         clearPendingRunnables()
+        mainHandler.removeCallbacks(popupLingerRunnable)
         dismissFloatingPopup()
         super.onDetachedFromWindow()
     }
@@ -1512,13 +1708,18 @@ class KeyboardCanvasView @JvmOverloads constructor(
         private const val BACKSPACE_REPEAT_INTERVAL_MS = 320L
         private const val DOUBLE_TAP_CAPS_MS = 500L
 
-        // Thông số chế độ gõ nhanh thông thường (STANDARD / PIXEL)
-        private const val FAST_LONG_PRESS_ALT_MS = 260L
-        private const val FAST_LONG_PRESS_SETTINGS_MS = 350L
-        private const val FAST_BACKSPACE_INITIAL_DELAY_MS = 320L
-        private const val FAST_BACKSPACE_CHAR_INTERVAL_MS = 55L
-        private const val FAST_BACKSPACE_WORD_INTERVAL_MS = 180L
-        private const val FAST_BACKSPACE_CHAR_TICKS = 8
-        private const val FAST_DOUBLE_TAP_CAPS_MS = 320L
+        // Thông số chế độ gõ nhanh chuẩn Google Pixel (STANDARD / PIXEL)
+        private const val FAST_LONG_PRESS_ALT_MS = 250L
+        private const val FAST_LONG_PRESS_SETTINGS_MS = 320L
+        private const val FAST_BACKSPACE_INITIAL_DELAY_MS = 300L
+        private const val FAST_BACKSPACE_CHAR_INTERVAL_MS = 45L
+        private const val FAST_BACKSPACE_WORD_INTERVAL_MS = 140L
+        private const val FAST_BACKSPACE_CHAR_TICKS = 10
+        private const val FAST_DOUBLE_TAP_CAPS_MS = 300L
+        private const val DOUBLE_SPACE_PERIOD_MS = 320L
+        private const val FADE_SLOTS = 8
+        private const val KEY_FADE_DURATION_MS = 95L
+        private const val POPUP_SCALE_DURATION_MS = 50L
+        private const val POPUP_LINGER_MS = 35L
     }
 }

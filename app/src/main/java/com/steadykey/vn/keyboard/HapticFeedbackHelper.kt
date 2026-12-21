@@ -2,29 +2,55 @@ package com.steadykey.vn.keyboard
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import com.steadykey.vn.storage.DeviceProtectedPrefs
+import java.util.concurrent.Executors
 
 /**
- * Bộ điều khiển phản hồi rung tối ưu cho cả thiết bị có và không có `amplitudeControl`,
- * đồng thời vẫn rung rõ khi người dùng tắt phản hồi chạm chung của hệ thống
+ * Bộ điều khiển phản hồi rung & âm thanh chạy **bất đồng bộ trên luồng nền**
+ * để tuyệt đối không làm nghẽn main thread (giữ độ trễ gõ phím < 1 frame như Google Pixel).
+ *
+ * Vẫn rung rõ khi người dùng tắt phản hồi chạm chung của hệ thống
  * (`haptic_feedback_enabled = 0`) nhưng vẫn bật rung riêng trong SteadyKey VN.
  */
 class HapticFeedbackHelper(private val context: Context) {
 
     private val vibrator: Vibrator? = resolveVibrator(context)
+    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var cachedSystemTouchHapticOn: Boolean = true
+    @Volatile
+    private var lastSettingsCheckMs: Long = 0L
 
     fun hasVibrator(): Boolean = vibrator?.hasVibrator() == true
 
     fun vibrate(strengthPercent: Int, isLight: Boolean = false) {
         val vib = vibrator ?: return
         if (!vib.hasVibrator()) return
+        executor.execute {
+            performVibrateSync(vib, strengthPercent, isLight)
+        }
+    }
 
+    fun playKeySound(volume: Float = 0.7f) {
+        val am = audioManager ?: return
+        executor.execute {
+            runCatching {
+                am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, volume)
+            }
+        }
+    }
+
+    private fun performVibrateSync(vib: Vibrator, strengthPercent: Int, isLight: Boolean) {
         val clampedStrength = strengthPercent.coerceIn(
             DeviceProtectedPrefs.MIN_HAPTIC_STRENGTH,
             DeviceProtectedPrefs.MAX_HAPTIC_STRENGTH
@@ -39,10 +65,9 @@ class HapticFeedbackHelper(private val context: Context) {
         }
 
         val effect = VibrationEffect.createOneShot(durationMs, amplitude)
-        val systemTouchHapticOn = isSystemTouchHapticEnabled()
+        val systemTouchHapticOn = isSystemTouchHapticEnabledCached()
 
         runCatching {
-            vib.cancel()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val usage = if (systemTouchHapticOn) {
                     VibrationAttributes.USAGE_TOUCH
@@ -69,17 +94,24 @@ class HapticFeedbackHelper(private val context: Context) {
         }
     }
 
-    private fun isSystemTouchHapticEnabled(): Boolean {
-        return runCatching {
-            Settings.System.getInt(
-                context.contentResolver,
-                Settings.System.HAPTIC_FEEDBACK_ENABLED,
-                1
-            ) != 0
-        }.getOrDefault(true)
+    private fun isSystemTouchHapticEnabledCached(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSettingsCheckMs >= SETTINGS_CACHE_MS) {
+            lastSettingsCheckMs = now
+            cachedSystemTouchHapticOn = runCatching {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                    1
+                ) != 0
+            }.getOrDefault(true)
+        }
+        return cachedSystemTouchHapticOn
     }
 
     companion object {
+        private const val SETTINGS_CACHE_MS = 3_000L
+
         fun durationMsFor(strengthPercent: Int, isLight: Boolean = false): Long {
             val clamped = strengthPercent.coerceIn(
                 DeviceProtectedPrefs.MIN_HAPTIC_STRENGTH,

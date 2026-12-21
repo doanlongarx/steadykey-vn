@@ -163,7 +163,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                         hapticHelper.vibrate(prefs.hapticStrengthPercent, isLight)
                     }
                     if (prefs.soundEnabled) {
-                        audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.7f)
+                        hapticHelper.playKeySound(0.7f)
                     }
                 }
             }
@@ -537,6 +537,33 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         repeat(count) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        }
+    }
+
+    override fun onDoubleSpacePeriod() {
+        if (inputBridge.isPasswordField) {
+            onSpace()
+            return
+        }
+        if (isLandscapeStagingActive()) {
+            val current = landscapeBuffer.fullText()
+            if (current.length >= 2 && current.last() == ' ' && current[current.length - 2].isLetterOrDigit()) {
+                landscapeBuffer.backspace()
+                landscapeBuffer.appendDirectText(". ")
+                refreshLandscapePanelAndEnterLabel()
+            } else {
+                landscapeBuffer.inputChar(' ')
+                refreshLandscapePanelAndEnterLabel()
+            }
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(2, 0)
+        if (before != null && before.length >= 2 && before[before.length - 1] == ' ' && before[before.length - 2].isLetterOrDigit()) {
+            ic.deleteSurroundingText(1, 0)
+            ic.commitText(". ", 1)
+        } else {
+            onSpace()
         }
     }
 

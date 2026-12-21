@@ -2,24 +2,33 @@ package com.steadykey.vn.keyboard
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.View
+import com.steadykey.vn.storage.KeyboardThemeMode
 import kotlin.math.min
 
 /**
- * View popup phóng to thuần Canvas dùng bên trong [android.widget.PopupWindow]
- * cho hàng phím đầu khi không có vùng đệm phía trên, giúp cửa sổ bàn phím
- * ôm sát phím để hiệu ứng làm mờ nền (Blur) không tạo dải mờ thừa phía trên.
+ * View popup phóng to thuần Canvas dạng dải ngang toàn chiều rộng (zero-IPC strip)
+ * nằm cố định phía trên hàng phím đầu trong 1 [android.widget.PopupWindow] tái sử dụng.
+ *
+ * Nhờ không gọi `showAtLocation` / `dismiss` / `update` giữa các lần gõ phím,
+ * hiệu ứng popup ở chế độ thường & Pixel đạt tốc độ phản hồi ~1 khung hình như Google Pixel.
  */
 class KeyPopupOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
-    private var palette: KeyboardPalette = KeyboardPalette.from(
-        com.steadykey.vn.storage.KeyboardThemeMode.HIGH_CONTRAST_DARK
-    )
+    private var palette: KeyboardPalette = KeyboardPalette.from(KeyboardThemeMode.HIGH_CONTRAST_DARK)
+
+    private var hasPopup: Boolean = false
+    private var popupLeft: Float = 0f
+    private var popupTop: Float = 0f
+    private var popupWidth: Float = 0f
+    private var popupHeight: Float = 0f
+    private var popupScale: Float = 1f
 
     private var previewLabel: String = ""
     private var alternates: List<String> = emptyList()
@@ -48,12 +57,23 @@ class KeyPopupOverlayView(context: Context) : View(context) {
     private val ringRect = RectF()
     private val fontMetrics = Paint.FontMetrics()
 
-    fun updatePreview(
+    fun updateStripPreview(
+        left: Float,
+        bottom: Float,
+        width: Float,
+        height: Float,
         palette: KeyboardPalette,
         label: String,
         progress: Float,
-        landscapeCompact: Boolean
+        landscapeCompact: Boolean,
+        scale: Float = 1f
     ) {
+        this.hasPopup = true
+        this.popupLeft = left
+        this.popupWidth = width
+        this.popupHeight = height
+        this.popupTop = bottom - height
+        this.popupScale = scale.coerceIn(0.7f, 1.05f)
         this.palette = palette
         this.previewLabel = label
         this.popupProgress = progress.coerceIn(0f, 1f)
@@ -62,12 +82,22 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun updateAlternates(
+    fun updateStripAlternates(
+        left: Float,
+        bottom: Float,
+        width: Float,
+        height: Float,
         palette: KeyboardPalette,
         alternates: List<String>,
         selectedIndex: Int,
         landscapeCompact: Boolean
     ) {
+        this.hasPopup = true
+        this.popupLeft = left
+        this.popupWidth = width
+        this.popupHeight = height
+        this.popupTop = bottom - height
+        this.popupScale = 1f
         this.palette = palette
         this.alternates = alternates
         this.selectedAltIndex = selectedIndex.coerceIn(0, (alternates.size - 1).coerceAtLeast(0))
@@ -76,20 +106,36 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun clearStrip() {
+        if (hasPopup) {
+            hasPopup = false
+            invalidate()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
+        if (!hasPopup || popupWidth <= 0f || popupHeight <= 0f) return
 
         val strokeW = dp(if (palette.isPixelStyle) 1f else 2.2f)
         val inset = strokeW / 2f
         val corner = dp(if (palette.isPixelStyle) 14f else 12f)
-        bgRect.set(inset, inset, w - inset, h - inset)
+        bgRect.set(
+            popupLeft + inset,
+            popupTop + inset,
+            popupLeft + popupWidth - inset,
+            popupTop + popupHeight - inset
+        )
+
+        val needScale = popupScale < 0.999f
+        if (needScale) {
+            canvas.save()
+            canvas.scale(popupScale, popupScale, bgRect.centerX(), bgRect.bottom)
+        }
 
         fillPaint.color = palette.popupBg
         canvas.drawRoundRect(bgRect, corner, corner, fillPaint)
-        if (android.graphics.Color.alpha(palette.popupBorder) > 0) {
+        if (Color.alpha(palette.popupBorder) > 0) {
             strokePaint.color = palette.popupBorder
             strokePaint.strokeWidth = strokeW
             canvas.drawRoundRect(bgRect, corner, corner, strokePaint)
@@ -99,11 +145,11 @@ class KeyPopupOverlayView(context: Context) : View(context) {
         if (isShowingAlts && alternates.isNotEmpty()) {
             val count = alternates.size
             val pad = dp(4f)
-            val cellWidth = (w - pad * 2f) / count
+            val cellWidth = (bgRect.width() - pad * 2f) / count
             textPaint.textSize = sp(if (isLandscapeCompact) 22f else 28f)
             for (i in 0 until count) {
-                val left = pad + i * cellWidth
-                cellRect.set(left, pad, left + cellWidth, h - pad)
+                val left = bgRect.left + pad + i * cellWidth
+                cellRect.set(left, bgRect.top + pad, left + cellWidth, bgRect.bottom - pad)
                 if (i == selectedAltIndex) {
                     fillPaint.color = palette.popupAltSelectedBg
                     canvas.drawRoundRect(cellRect, dp(8f), dp(8f), fillPaint)
@@ -113,25 +159,28 @@ class KeyPopupOverlayView(context: Context) : View(context) {
                 }
                 drawCenteredText(canvas, alternates[i], cellRect)
             }
-            return
+        } else {
+            if (popupProgress > 0f) {
+                val ringInset = dp(6f)
+                val diameter = min(bgRect.width(), bgRect.height()) - ringInset * 2f
+                val rLeft = bgRect.centerX() - diameter / 2f
+                val rTop = bgRect.centerY() - diameter / 2f
+                ringRect.set(rLeft, rTop, rLeft + diameter, rTop + diameter)
+                ringPaint.strokeWidth = dp(4f)
+                ringPaint.color = palette.progressRingTrack
+                canvas.drawArc(ringRect, -90f, 360f, false, ringPaint)
+                ringPaint.color = palette.progressRingActive
+                canvas.drawArc(ringRect, -90f, 360f * popupProgress, false, ringPaint)
+            }
+
+            textPaint.textSize = sp(if (isLandscapeCompact) 24f else 32f)
+            textPaint.color = palette.popupText
+            drawCenteredText(canvas, previewLabel, bgRect)
         }
 
-        if (popupProgress > 0f) {
-            val ringInset = dp(6f)
-            val diameter = min(bgRect.width(), bgRect.height()) - ringInset * 2f
-            val rLeft = bgRect.centerX() - diameter / 2f
-            val rTop = bgRect.centerY() - diameter / 2f
-            ringRect.set(rLeft, rTop, rLeft + diameter, rTop + diameter)
-            ringPaint.strokeWidth = dp(4f)
-            ringPaint.color = palette.progressRingTrack
-            canvas.drawArc(ringRect, -90f, 360f, false, ringPaint)
-            ringPaint.color = palette.progressRingActive
-            canvas.drawArc(ringRect, -90f, 360f * popupProgress, false, ringPaint)
+        if (needScale) {
+            canvas.restore()
         }
-
-        textPaint.textSize = sp(if (isLandscapeCompact) 24f else 32f)
-        textPaint.color = palette.popupText
-        drawCenteredText(canvas, previewLabel, bgRect)
     }
 
     private fun drawCenteredText(canvas: Canvas, text: String, rect: RectF) {
