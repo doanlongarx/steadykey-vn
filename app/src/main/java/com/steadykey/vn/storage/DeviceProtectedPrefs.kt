@@ -69,6 +69,14 @@ class DeviceProtectedPrefs(context: Context) {
                 .apply()
         }
 
+    var glassOverlayMode: GlassOverlayMode
+        get() = GlassOverlayMode.fromPrefValue(
+            prefs.getString(KEY_GLASS_OVERLAY_MODE, GlassOverlayMode.SMART.prefValue)
+        )
+        set(value) {
+            prefs.edit().putString(KEY_GLASS_OVERLAY_MODE, value.prefValue).apply()
+        }
+
     var pressHighlightEnabled: Boolean
         get() = prefs.getBoolean(KEY_PRESS_HIGHLIGHT_ENABLED, true)
         set(value) {
@@ -274,6 +282,7 @@ class DeviceProtectedPrefs(context: Context) {
         const val KEY_BG_TRANSPARENCY = "bg_transparency_percent"
         const val KEY_BG_BLUR_ENABLED = "bg_blur_enabled"
         const val KEY_BG_BLUR_PERCENT = "bg_blur_percent"
+        const val KEY_GLASS_OVERLAY_MODE = "glass_overlay_mode"
         const val KEY_PRESS_HIGHLIGHT_ENABLED = "press_highlight_enabled"
         const val KEY_PRESS_HIGHLIGHT_COLOR = "press_highlight_color"
 

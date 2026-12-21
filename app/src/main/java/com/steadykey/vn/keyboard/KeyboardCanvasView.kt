@@ -1341,20 +1341,12 @@ class KeyboardCanvasView @JvmOverloads constructor(
         }
 
         val isLabanStandard = heightMode == KeyboardHeightMode.STANDARD && !isLandscape()
-        fillPaint.color = if (isLabanStandard && themeMode != KeyboardThemeMode.HIGH_CONTRAST_LIGHT) {
-            Color.parseColor("#0D0D0F")
-        } else {
-            palette.popupBg
-        }
-        val popupCorner = dp(if (isLabanStandard) 6f else if (palette.isPixelStyle) 14f else 12f)
+        fillPaint.color = palette.popupBg
+        val popupCorner = dp(if (isLabanStandard) 8f else if (palette.isPixelStyle) 14f else 12f)
         canvas.drawRoundRect(popupRect, popupCorner, popupCorner, fillPaint)
-        if (Color.alpha(palette.popupBorder) > 0 && !isLabanStandard) {
+        if (Color.alpha(palette.popupBorder) > 0) {
             strokePaint.color = palette.popupBorder
-            strokePaint.strokeWidth = dp(if (palette.isPixelStyle) 1f else 2.5f)
-            canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
-        } else if (isLabanStandard) {
-            strokePaint.color = Color.argb(60, 255, 255, 255)
-            strokePaint.strokeWidth = dp(0.8f)
+            strokePaint.strokeWidth = dp(if (isLabanStandard || palette.isPixelStyle) 1f else 2.2f)
             canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
         }
 
@@ -1396,20 +1388,12 @@ class KeyboardCanvasView @JvmOverloads constructor(
         computePopupRect(key, showingAlts = true)
 
         val isLabanStandard = heightMode == KeyboardHeightMode.STANDARD && !isLandscape()
-        fillPaint.color = if (isLabanStandard && themeMode != KeyboardThemeMode.HIGH_CONTRAST_LIGHT) {
-            Color.parseColor("#0D0D0F")
-        } else {
-            palette.popupBg
-        }
-        val popupCorner = dp(if (isLabanStandard) 6f else if (palette.isPixelStyle) 14f else 12f)
+        fillPaint.color = palette.popupBg
+        val popupCorner = dp(if (isLabanStandard) 8f else if (palette.isPixelStyle) 14f else 12f)
         canvas.drawRoundRect(popupRect, popupCorner, popupCorner, fillPaint)
-        if (Color.alpha(palette.popupBorder) > 0 && !isLabanStandard) {
+        if (Color.alpha(palette.popupBorder) > 0) {
             strokePaint.color = palette.popupBorder
-            strokePaint.strokeWidth = dp(if (palette.isPixelStyle) 1f else 2.5f)
-            canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
-        } else if (isLabanStandard) {
-            strokePaint.color = Color.argb(60, 255, 255, 255)
-            strokePaint.strokeWidth = dp(0.8f)
+            strokePaint.strokeWidth = dp(if (isLabanStandard || palette.isPixelStyle) 1f else 2.2f)
             canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
         }
 

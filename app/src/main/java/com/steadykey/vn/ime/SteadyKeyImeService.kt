@@ -25,6 +25,7 @@ import com.steadykey.vn.keyboard.KeyboardMode
 import com.steadykey.vn.keyboard.KeyboardPalette
 import com.steadykey.vn.keyboard.LandscapeComposePanelView
 import com.steadykey.vn.storage.DeviceProtectedPrefs
+import com.steadykey.vn.storage.GlassOverlayMode
 import com.steadykey.vn.telex.AutoCapitalizer
 import com.steadykey.vn.telex.InputConnectionBridge
 import com.steadykey.vn.telex.LandscapeStagingBuffer
@@ -196,9 +197,49 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        // Luôn báo đúng chiều cao thực của bàn phím (contentTopInsets / visibleTopInsets)
-        // để Zalo, Messenger, SMS, trình duyệt... đẩy khung chat lên trên bàn phím như bàn phím chuẩn.
+        if (shouldUseFloatingGlassOverlay()) {
+            val decorH = window?.window?.decorView?.height ?: 0
+            if (decorH > 0) {
+                // Báo inset = đáy màn hình để ứng dụng vẽ tràn xuống phía sau bàn phím:
+                // khi vuốt app phía trên, nội dung chạy lờ mờ xuyên qua lớp kính mờ (blurRegions) của bàn phím.
+                // Cửa sổ InputMethod có chiều cao WRAP_CONTENT ở đáy nên TOUCHABLE_INSETS_FRAME chỉ bắt chạm đúng vùng bàn phím.
+                outInsets.contentTopInsets = decorH
+                outInsets.visibleTopInsets = decorH
+                outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+                return
+            }
+        }
+        // Chế độ đẩy khung chat chuẩn Android (Zalo, Messenger, SMS...).
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
+    }
+
+    private fun shouldUseFloatingGlassOverlay(): Boolean {
+        if (!::prefs.isInitialized || !isTransparentOverlayActive()) return false
+        return when (prefs.glassOverlayMode) {
+            GlassOverlayMode.ALWAYS_GLASS -> true
+            GlassOverlayMode.PUSH_UP -> false
+            GlassOverlayMode.SMART -> isTopBarOrSearchEditor(currentEditorInfo)
+        }
+    }
+
+    private fun isTopBarOrSearchEditor(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_GO) {
+            return true
+        }
+        val inputType = info.inputType
+        val typeClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        if (typeClass == InputType.TYPE_CLASS_TEXT) {
+            if (variation == InputType.TYPE_TEXT_VARIATION_URI ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT ||
+                variation == InputType.TYPE_TEXT_VARIATION_FILTER
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isTransparentOverlayActive(): Boolean {

@@ -35,6 +35,7 @@ import com.steadykey.vn.BuildConfig
 import com.steadykey.vn.R
 import com.steadykey.vn.keyboard.HapticFeedbackHelper
 import com.steadykey.vn.storage.DeviceProtectedPrefs
+import com.steadykey.vn.storage.GlassOverlayMode
 import com.steadykey.vn.storage.KeyboardHeightMode
 import com.steadykey.vn.storage.KeyboardThemeMode
 import com.steadykey.vn.storage.PressHighlightColor
@@ -75,6 +76,7 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var tileTheme: QuickTileViews
     private lateinit var tilePressColor: QuickTileViews
     private lateinit var tileAutoCap: QuickTileViews
+    private lateinit var tileGlassOverlay: QuickTileViews
     private lateinit var tileParkinsonRegMode: QuickTileViews
     private lateinit var tileParkinsonDynamicHit: QuickTileViews
     private lateinit var tileParkinsonAutoSwitch: QuickTileViews
@@ -401,7 +403,10 @@ class SetupActivity : AppCompatActivity() {
             prefs.autoCapitalizeEnabled = !prefs.autoCapitalizeEnabled
             refreshAllTiles()
         }
-        container.addView(tileAutoCap.root)
+        tileGlassOverlay = createQuickTile("◫", "Nền kính mờ", "") {
+            showGlassOverlayModeDialog()
+        }
+        container.addView(createTwoColumnRow(tileAutoCap.root, tileGlassOverlay.root))
         container.addView(space(12))
 
         // 4b. Nhóm tùy chỉnh chống run (chỉ áp dụng riêng cho chế độ Parkinson).
@@ -667,7 +672,12 @@ class SetupActivity : AppCompatActivity() {
         updateTile(
             tileAutoCap,
             active = prefs.autoCapitalizeEnabled,
-            subtitle = if (prefs.autoCapitalizeEnabled) "Đầu câu, đầu dòng, sau dấu . ? ! (tắt trên URL/email/mật khẩu)" else "Đã tắt"
+            subtitle = if (prefs.autoCapitalizeEnabled) "Đầu câu, đầu dòng, sau . ? !" else "Đã tắt"
+        )
+        updateTile(
+            tileGlassOverlay,
+            active = prefs.glassOverlayMode != GlassOverlayMode.PUSH_UP,
+            subtitle = prefs.glassOverlayMode.shortLabel
         )
         val isDwell = prefs.parkinsonRegistrationMode == TouchRegistrationMode.DWELL
         updateTile(
@@ -853,6 +863,21 @@ class SetupActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
                 prefs.pressHighlightColor = colors[which]
                 prefs.pressHighlightEnabled = true
+                refreshAllTiles()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showGlassOverlayModeDialog() {
+        val modes = GlassOverlayMode.entries
+        val labels = modes.map { it.displayLabel }.toTypedArray()
+        val checkedIndex = modes.indexOf(prefs.glassOverlayMode).coerceAtLeast(0)
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Chế độ nền kính mờ xuyên app")
+            .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
+                prefs.glassOverlayMode = modes[which]
                 refreshAllTiles()
                 dialog.dismiss()
             }

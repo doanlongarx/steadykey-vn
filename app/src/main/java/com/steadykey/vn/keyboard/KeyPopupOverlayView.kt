@@ -123,9 +123,9 @@ class KeyPopupOverlayView(context: Context) : View(context) {
 
         val strokeW = dp(if (palette.isPixelStyle) 1f else 2.2f)
         val inset = strokeW / 2f
-        // Ở chế độ thường kiểu Laban: popup gọn gàng màu đen nhám như video (khi không trong suốt).
-        val bgColor = if (useLabanStyle) Color.parseColor("#0D0D0F") else palette.popupBg
-        val corner = dp(if (useLabanStyle) 6f else if (palette.isPixelStyle) 14f else 12f)
+        // Nền popup luôn bám sát màu giao diện bàn phím hiện tại (không ép nền đen).
+        val bgColor = palette.popupBg
+        val corner = dp(if (useLabanStyle) 8f else if (palette.isPixelStyle) 14f else 12f)
         bgRect.set(
             popupLeft + inset,
             popupTop + inset,
@@ -141,13 +141,9 @@ class KeyPopupOverlayView(context: Context) : View(context) {
 
         fillPaint.color = bgColor
         canvas.drawRoundRect(bgRect, corner, corner, fillPaint)
-        if (useLabanStyle) {
-            strokePaint.color = Color.argb(60, 255, 255, 255)
-            strokePaint.strokeWidth = dp(0.8f)
-            canvas.drawRoundRect(bgRect, corner, corner, strokePaint)
-        } else if (Color.alpha(palette.popupBorder) > 0) {
+        if (Color.alpha(palette.popupBorder) > 0) {
             strokePaint.color = palette.popupBorder
-            strokePaint.strokeWidth = strokeW
+            strokePaint.strokeWidth = if (useLabanStyle || palette.isPixelStyle) dp(1f) else strokeW
             canvas.drawRoundRect(bgRect, corner, corner, strokePaint)
         }
         textPaint.typeface = if (palette.isPixelStyle || useLabanStyle) normalTypeface else boldTypeface

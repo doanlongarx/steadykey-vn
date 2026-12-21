@@ -117,6 +117,7 @@ data class KeyboardPalette(
                 backspaceLip = withAlpha(base.backspaceLip, lipAlpha),
                 enterBg = withAlpha(base.enterBg, keyAlpha.coerceAtLeast(if (keyT == 0) 255 else 160)),
                 enterLip = withAlpha(base.enterLip, lipAlpha),
+                popupBg = withAlpha(base.popupBg, (255f * (100 - keyT * 0.25f) / 100f).toInt().coerceIn(195, 255)),
                 pressHighlightEnabled = pressHighlightEnabled,
                 isPixelStyle = isPixelMode,
                 isPebbleStyle = isPebble
