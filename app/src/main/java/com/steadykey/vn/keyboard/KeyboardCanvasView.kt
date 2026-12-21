@@ -73,6 +73,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     )
     private var mode: KeyboardMode = KeyboardMode.LETTERS
     private var shiftState: ShiftState = ShiftState.LOWER
+    private var isShiftAuto: Boolean = false
     private var telexEnabled: Boolean = true
     private var vietnameseRowVisible: Boolean = false
     private var hapticEnabled: Boolean = true
@@ -340,6 +341,23 @@ class KeyboardCanvasView @JvmOverloads constructor(
             requestLayout()
             invalidate()
         }
+    }
+
+    /**
+     * Đồng bộ trạng thái viết hoa tự động từ [SteadyKeyImeService].
+     * Không ghi đè CAPS_LOCK hoặc Shift do người dùng bấm thủ công.
+     */
+    fun setAutoShift(shouldCapitalize: Boolean) {
+        if (shiftState == ShiftState.CAPS_LOCK) return
+        if (!shouldCapitalize && shiftState == ShiftState.SHIFTED && !isShiftAuto) return
+        val targetState = if (shouldCapitalize) ShiftState.SHIFTED else ShiftState.LOWER
+        if (shiftState == targetState && isShiftAuto == shouldCapitalize) return
+        shiftState = targetState
+        isShiftAuto = shouldCapitalize
+        if (width > 0) {
+            rebuildLayout(width)
+        }
+        invalidate()
     }
 
     fun onOrientationChanged() {
@@ -1210,6 +1228,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 if (current?.type == KeyType.SHIFT && newHit?.type == KeyType.CHARACTER) {
                     clearPendingRunnables()
                     shiftChordPointerId = activePointerId
+                    isShiftAuto = false
                     if (shiftState == ShiftState.LOWER) {
                         shiftState = ShiftState.SHIFTED
                         rebuildLayout(width)
@@ -1577,10 +1596,15 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 } else {
                     DOUBLE_TAP_CAPS_MS
                 }
+                val wasAutoShift = isShiftAuto
+                isShiftAuto = false
                 shiftState = when (shiftState) {
                     ShiftState.LOWER -> ShiftState.SHIFTED
                     ShiftState.SHIFTED -> {
-                        if (now - lastShiftTapTimeMs <= doubleTapWindow) {
+                        if (wasAutoShift) {
+                            // Bấm Shift khi đang tự động viết hoa sẽ hạ về chữ thường thay vì nhảy lên Caps Lock.
+                            ShiftState.LOWER
+                        } else if (now - lastShiftTapTimeMs <= doubleTapWindow) {
                             ShiftState.CAPS_LOCK
                         } else {
                             ShiftState.LOWER
@@ -1648,6 +1672,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private fun consumeSingleShiftIfNeeded() {
         if (shiftState == ShiftState.SHIFTED) {
             shiftState = ShiftState.LOWER
+            isShiftAuto = false
             rebuildLayout(width)
             invalidate()
         }

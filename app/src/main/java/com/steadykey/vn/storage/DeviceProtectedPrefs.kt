@@ -128,6 +128,12 @@ class DeviceProtectedPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_VIET_ROW_VISIBLE, value).apply()
         }
 
+    var autoCapitalizeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CAPITALIZE_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CAPITALIZE_ENABLED, value).apply()
+        }
+
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, "").orEmpty()
         if (raw.isEmpty()) return emptyList()
@@ -196,6 +202,7 @@ class DeviceProtectedPrefs(context: Context) {
         const val DEFAULT_HAPTIC_STRENGTH = 55
         const val KEY_TELEX_ENABLED = "telex_enabled"
         const val KEY_VIET_ROW_VISIBLE = "viet_row_visible"
+        const val KEY_AUTO_CAPITALIZE_ENABLED = "auto_capitalize_enabled"
         const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val RECENT_SEPARATOR = "\u001F"
         private const val MAX_RECENT_EMOJIS = 28

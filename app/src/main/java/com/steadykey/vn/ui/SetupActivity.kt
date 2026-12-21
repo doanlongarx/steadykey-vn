@@ -72,6 +72,7 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var tileHeight: QuickTileViews
     private lateinit var tileTheme: QuickTileViews
     private lateinit var tilePressColor: QuickTileViews
+    private lateinit var tileAutoCap: QuickTileViews
 
     private lateinit var btnTogglePressHighlight: TextView
     private lateinit var btnToggleBlur: TextView
@@ -382,6 +383,13 @@ class SetupActivity : AppCompatActivity() {
             showPressColorDialog()
         }
         container.addView(createTwoColumnRow(tileTheme.root, tilePressColor.root))
+        container.addView(space(10))
+
+        tileAutoCap = createQuickTile("Aa↑", "Tự động viết hoa", "") {
+            prefs.autoCapitalizeEnabled = !prefs.autoCapitalizeEnabled
+            refreshAllTiles()
+        }
+        container.addView(tileAutoCap.root)
         container.addView(space(12))
 
         // 5. Vùng gõ thử kính mờ.
@@ -498,6 +506,11 @@ class SetupActivity : AppCompatActivity() {
             tilePressColor,
             active = prefs.pressHighlightEnabled,
             subtitle = if (prefs.pressHighlightEnabled) prefs.pressHighlightColor.displayLabel else "Đã tắt"
+        )
+        updateTile(
+            tileAutoCap,
+            active = prefs.autoCapitalizeEnabled,
+            subtitle = if (prefs.autoCapitalizeEnabled) "Đầu câu, đầu dòng, sau dấu . ? ! (tắt trên URL/email/mật khẩu)" else "Đã tắt"
         )
         val badgeColor = prefs.pressHighlightColor.bgColorOrNull()
         if (prefs.pressHighlightEnabled && badgeColor != null) {

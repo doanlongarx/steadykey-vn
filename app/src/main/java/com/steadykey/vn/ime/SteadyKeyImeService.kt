@@ -25,6 +25,7 @@ import com.steadykey.vn.keyboard.KeyboardMode
 import com.steadykey.vn.keyboard.KeyboardPalette
 import com.steadykey.vn.keyboard.LandscapeComposePanelView
 import com.steadykey.vn.storage.DeviceProtectedPrefs
+import com.steadykey.vn.telex.AutoCapitalizer
 import com.steadykey.vn.telex.InputConnectionBridge
 import com.steadykey.vn.telex.LandscapeStagingBuffer
 import com.steadykey.vn.telex.VietnameseTelexEngine
@@ -100,6 +101,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             onClearClicked = {
                 landscapeBuffer.clear()
                 refreshLandscapePanelAndEnterLabel()
+                refreshAutoCapState()
             }
         }
         landscapePanelView = panel
@@ -258,6 +260,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             view.setKeyboardMode(KeyboardMode.LETTERS)
         }
         syncConfigToViewAndEngine()
+        refreshAutoCapState()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -298,6 +301,9 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 candidatesStart = candidatesStart,
                 candidatesEnd = candidatesEnd
             )
+            if (newSelStart == newSelEnd && !telexEngine.hasComposing()) {
+                refreshAutoCapState()
+            }
         }
     }
 
@@ -369,6 +375,43 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         rootInputView?.requestLayout()
         window?.window?.decorView?.requestLayout()
         refreshLandscapePanelAndEnterLabel()
+        if (currentEditorInfo != null) {
+            refreshAutoCapState()
+        }
+    }
+
+    private fun isAutoCapActiveForCurrentEditor(): Boolean {
+        val inputType = currentEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
+        return ::prefs.isInitialized &&
+            prefs.autoCapitalizeEnabled &&
+            !inputBridge.isPasswordField &&
+            InputConnectionBridge.isAutoCapAllowedForEditor(inputType)
+    }
+
+    private fun refreshAutoCapState() {
+        val kv = keyboardView ?: return
+        val inputType = currentEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
+        val allowed = ::prefs.isInitialized &&
+            prefs.autoCapitalizeEnabled &&
+            !inputBridge.isPasswordField &&
+            InputConnectionBridge.isAutoCapAllowedForEditor(inputType)
+        if (!allowed) {
+            kv.setAutoShift(false)
+            return
+        }
+        val textBefore: CharSequence? = if (isLandscapeStagingActive()) {
+            landscapeBuffer.fullText()
+        } else {
+            currentInputConnection?.getTextBeforeCursor(40, 0)
+        }
+        val shouldCap = AutoCapitalizer.shouldCapitalize(
+            textBeforeCursor = textBefore,
+            autoCapEnabled = true,
+            isCapAllowedForEditor = true,
+            isCapWords = InputConnectionBridge.isCapWordsEditor(inputType),
+            isCapCharacters = InputConnectionBridge.isCapCharactersEditor(inputType)
+        )
+        kv.setAutoShift(shouldCap)
     }
 
     private fun refreshLandscapePanelAndEnterLabel() {
@@ -392,45 +435,78 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         if (isLandscapeStagingActive()) {
             landscapeBuffer.inputChar(char)
             refreshLandscapePanelAndEnterLabel()
+            if (shouldCheckAutoCapAfterChar(char)) {
+                refreshAutoCapState()
+            }
             return
         }
         inputBridge.commitCharacter(currentInputConnection, char)
+        if (shouldCheckAutoCapAfterChar(char)) {
+            refreshAutoCapState()
+        }
+    }
+
+    private fun shouldCheckAutoCapAfterChar(char: Char): Boolean {
+        val inputType = currentEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
+        if (InputConnectionBridge.isCapCharactersEditor(inputType)) return true
+        if (InputConnectionBridge.isCapWordsEditor(inputType) &&
+            (char.isWhitespace() || char == '-' || char == '/' || char == '(' || char == '"' || char == '“' || char == '‘')
+        ) {
+            return true
+        }
+        return char.isWhitespace()
     }
 
     override fun onDirectText(text: String) {
         if (isLandscapeStagingActive()) {
             landscapeBuffer.appendDirectText(text)
             refreshLandscapePanelAndEnterLabel()
+            if (text.isNotEmpty() && shouldCheckAutoCapAfterChar(text.last())) {
+                refreshAutoCapState()
+            }
             return
         }
         inputBridge.commitDirectText(currentInputConnection, text)
+        if (text.isNotEmpty() && shouldCheckAutoCapAfterChar(text.last())) {
+            refreshAutoCapState()
+        }
     }
 
     override fun onBackspace() {
         if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
             landscapeBuffer.backspace()
             refreshLandscapePanelAndEnterLabel()
+            refreshAutoCapState()
             return
         }
         inputBridge.backspace(currentInputConnection)
+        if (!telexEngine.hasComposing()) {
+            refreshAutoCapState()
+        }
     }
 
     override fun onBackspaceWord() {
         if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
             landscapeBuffer.deletePreviousWord()
             refreshLandscapePanelAndEnterLabel()
+            refreshAutoCapState()
             return
         }
         inputBridge.deletePreviousWord(currentInputConnection)
+        if (!telexEngine.hasComposing()) {
+            refreshAutoCapState()
+        }
     }
 
     override fun onSpace() {
         if (isLandscapeStagingActive()) {
             landscapeBuffer.inputChar(' ')
             refreshLandscapePanelAndEnterLabel()
+            refreshAutoCapState()
             return
         }
         inputBridge.commitCharacter(currentInputConnection, ' ')
+        refreshAutoCapState()
     }
 
     override fun onEnter() {
@@ -439,6 +515,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             val textToInsert = landscapeBuffer.consumeAllForCommit()
             inputBridge.commitDirectText(ic, textToInsert)
             refreshLandscapePanelAndEnterLabel()
+            refreshAutoCapState()
             return
         }
 
@@ -454,6 +531,10 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         } else {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            // Gửi phím Enter bất đồng bộ qua app đích nên bật sẵn viết hoa cho đầu dòng mới.
+            if (isAutoCapActiveForCurrentEditor()) {
+                keyboardView?.setAutoShift(true)
+            }
         }
     }
 
@@ -531,7 +612,8 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onDoubleSpacePeriod() {
-        if (inputBridge.isPasswordField) {
+        val inputType = currentEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
+        if (!InputConnectionBridge.isDoubleSpacePeriodAllowed(inputType)) {
             onSpace()
             return
         }
@@ -541,17 +623,24 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 landscapeBuffer.backspace()
                 landscapeBuffer.appendDirectText(". ")
                 refreshLandscapePanelAndEnterLabel()
+                refreshAutoCapState()
             } else {
                 landscapeBuffer.inputChar(' ')
                 refreshLandscapePanelAndEnterLabel()
+                refreshAutoCapState()
             }
             return
         }
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(2, 0)
         if (before != null && before.length >= 2 && before[before.length - 1] == ' ' && before[before.length - 2].isLetterOrDigit()) {
+            ic.beginBatchEdit()
             ic.deleteSurroundingText(1, 0)
             ic.commitText(". ", 1)
+            ic.endBatchEdit()
+            if (isAutoCapActiveForCurrentEditor()) {
+                keyboardView?.setAutoShift(true)
+            }
         } else {
             onSpace()
         }

@@ -156,5 +156,36 @@ class InputConnectionBridge(
             }
             return false
         }
+
+        /**
+         * Chỉ cho phép tự viết hoa ở ô văn bản thông thường; tắt ở mật khẩu, URL, email và bộ lọc.
+         */
+        fun isAutoCapAllowedForEditor(inputType: Int): Boolean {
+            val typeClass = inputType and InputType.TYPE_MASK_CLASS
+            if (typeClass != InputType.TYPE_CLASS_TEXT) return false
+            if (isPasswordInputType(inputType)) return false
+            val variation = inputType and InputType.TYPE_MASK_VARIATION
+            return variation != InputType.TYPE_TEXT_VARIATION_URI &&
+                variation != InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS &&
+                variation != InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS &&
+                variation != InputType.TYPE_TEXT_VARIATION_FILTER
+        }
+
+        fun isCapWordsEditor(inputType: Int): Boolean {
+            return isAutoCapAllowedForEditor(inputType) &&
+                (inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS) != 0
+        }
+
+        fun isCapCharactersEditor(inputType: Int): Boolean {
+            return isAutoCapAllowedForEditor(inputType) &&
+                (inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0
+        }
+
+        /**
+         * Chặn biến đổi 2 dấu cách thành ". " ở ô mật khẩu, URL, email và bộ lọc.
+         */
+        fun isDoubleSpacePeriodAllowed(inputType: Int): Boolean {
+            return isAutoCapAllowedForEditor(inputType)
+        }
     }
 }
