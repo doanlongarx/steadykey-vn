@@ -1,0 +1,551 @@
+package com.steadykey.vn.ime
+
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
+import android.os.Build
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
+import com.steadykey.vn.R
+import com.steadykey.vn.keyboard.EmojiPickerPanelView
+import com.steadykey.vn.keyboard.HapticFeedbackHelper
+import com.steadykey.vn.keyboard.KeyboardActionListener
+import com.steadykey.vn.keyboard.KeyboardCanvasView
+import com.steadykey.vn.keyboard.KeyboardMode
+import com.steadykey.vn.keyboard.KeyboardPalette
+import com.steadykey.vn.keyboard.LandscapeComposePanelView
+import com.steadykey.vn.storage.DeviceProtectedPrefs
+import com.steadykey.vn.telex.InputConnectionBridge
+import com.steadykey.vn.telex.LandscapeStagingBuffer
+import com.steadykey.vn.telex.VietnameseTelexEngine
+import com.steadykey.vn.ui.SetupActivity
+
+/**
+ * Dịch vụ bàn phím Android (InputMethodService) cho SteadyKey VN.
+ * Direct Boot aware: chỉ sử dụng Device Protected Storage để hoạt động ngay trước khi mở khóa màn hình.
+ *
+ * Khi xoay ngang màn hình (và không phải ô mật khẩu), hiển thị [LandscapeComposePanelView] phía trên
+ * bàn phím; toàn bộ ký tự/Telex được soạn trong bảng này, và ấn Enter ("Nhập ↵") sẽ chèn nội dung
+ * vào ô đang chọn.
+ */
+class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
+
+    private lateinit var prefs: DeviceProtectedPrefs
+    private lateinit var telexEngine: VietnameseTelexEngine
+    private lateinit var inputBridge: InputConnectionBridge
+    private lateinit var landscapeBuffer: LandscapeStagingBuffer
+    private var rootInputView: LinearLayout? = null
+    private var landscapePanelView: LandscapeComposePanelView? = null
+    private var keyboardView: KeyboardCanvasView? = null
+    private var emojiPanelView: EmojiPickerPanelView? = null
+    private var isEmojiPickerVisible: Boolean = false
+    private lateinit var hapticHelper: HapticFeedbackHelper
+    private var audioManager: AudioManager? = null
+    private var currentEditorInfo: EditorInfo? = null
+    private var isLandscapeMode: Boolean = false
+
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        syncConfigToViewAndEngine()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = DeviceProtectedPrefs(this)
+        hapticHelper = HapticFeedbackHelper(this)
+        audioManager = getSystemService(AudioManager::class.java)
+        telexEngine = VietnameseTelexEngine(
+            toneStyle = prefs.toneStyle,
+            enabled = prefs.telexEnabled
+        )
+        inputBridge = InputConnectionBridge(telexEngine)
+        landscapeBuffer = LandscapeStagingBuffer(
+            VietnameseTelexEngine(
+                toneStyle = prefs.toneStyle,
+                enabled = prefs.telexEnabled
+            )
+        )
+        isLandscapeMode = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        prefs.registerListener(prefsListener)
+    }
+
+    override fun onDestroy() {
+        prefs.unregisterListener(prefsListener)
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            background = null
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        rootInputView = root
+
+        val panel = LandscapeComposePanelView(this).apply {
+            onClearClicked = {
+                landscapeBuffer.clear()
+                refreshLandscapePanelAndEnterLabel()
+            }
+        }
+        landscapePanelView = panel
+
+        val view = KeyboardCanvasView(this).apply {
+            actionListener = this@SteadyKeyImeService
+            background = null
+            onQuickSettingsVisibilityChanged = {
+                root.requestLayout()
+                window?.window?.decorView?.requestLayout()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        keyboardView = view
+
+        val emojiPanel = EmojiPickerPanelView(this).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            listener = object : EmojiPickerPanelView.Listener {
+                override fun onEmojiSelected(emoji: String) {
+                    if (!inputBridge.isPasswordField) {
+                        prefs.recordRecentEmoji(emoji)
+                    }
+                    onDirectText(emoji)
+                }
+
+                override fun onSwitchToLetters() {
+                    showEmojiPicker(false)
+                    keyboardView?.setKeyboardMode(KeyboardMode.LETTERS)
+                }
+
+                override fun onSwitchToSymbols() {
+                    showEmojiPicker(false)
+                    keyboardView?.setKeyboardMode(KeyboardMode.SYMBOLS)
+                }
+
+                override fun onSpace() {
+                    this@SteadyKeyImeService.onSpace()
+                }
+
+                override fun onBackspace() {
+                    this@SteadyKeyImeService.onBackspace()
+                }
+
+                override fun onBackspaceWord() {
+                    this@SteadyKeyImeService.onBackspaceWord()
+                }
+
+                override fun getRecentEmojis(): List<String> {
+                    return if (inputBridge.isPasswordField) emptyList() else prefs.getRecentEmojis()
+                }
+
+                override fun playKeyFeedback(isLight: Boolean) {
+                    if (prefs.hapticEnabled) {
+                        hapticHelper.vibrate(prefs.hapticStrengthPercent, isLight)
+                    }
+                    if (prefs.soundEnabled) {
+                        audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.7f)
+                    }
+                }
+            }
+        }
+        emojiPanelView = emojiPanel
+
+        root.addView(panel)
+        root.addView(view)
+        root.addView(emojiPanel)
+
+        applyTransparentWindowStyle()
+        syncConfigToViewAndEngine()
+        return root
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        applyTransparentWindowStyle()
+    }
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        if (isTransparentOverlayActive()) {
+            val decor = window?.window?.decorView
+            val decorW = decor?.width ?: 0
+            val decorH = decor?.height ?: 0
+            if (decorW > 0 && decorH > 0) {
+                val keyboardTop = outInsets.visibleTopInsets.coerceIn(0, decorH)
+                // Không thu nhỏ app adjustResize để nội dung app hiện xuyên (hoặc mờ Blur) ngay phía sau bàn phím.
+                outInsets.contentTopInsets = decorH
+                outInsets.visibleTopInsets = decorH
+                outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+                outInsets.touchableRegion.set(0, keyboardTop, decorW, decorH)
+            }
+        }
+    }
+
+    private fun isTransparentOverlayActive(): Boolean {
+        return ::prefs.isInitialized &&
+            (prefs.bgTransparencyPercent > 0 || prefs.keyTransparencyPercent > 0 || prefs.bgBlurEnabled)
+    }
+
+    private fun applyTransparentWindowStyle() {
+        val win = window?.window ?: return
+        win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        win.setFormat(PixelFormat.TRANSLUCENT)
+        win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            win.isNavigationBarContrastEnforced = false
+        }
+        if (isTransparentOverlayActive()) {
+            win.navigationBarColor = Color.TRANSPARENT
+        }
+
+        // Android 12+ (API 31+): Làm mờ nền bằng SurfaceFlinger (KHÔNG xóa decorView.background để giữ BackgroundBlurDrawable).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val blurRadiusPx = if (::prefs.isInitialized && prefs.bgBlurEnabled) {
+                val radiusDp = 4f + (prefs.bgBlurPercent / 100f) * 32f
+                (radiusDp * resources.displayMetrics.density).toInt().coerceIn(12, 120)
+            } else {
+                0
+            }
+            win.setBackgroundBlurRadius(blurRadiusPx)
+        } else {
+            win.decorView.background = null
+        }
+
+        // Xóa nền trên các container bên trong InputMethodService để không bị lớp nền đục che xuyên thấu.
+        win.findViewById<View>(android.R.id.inputArea)?.background = null
+        rootInputView?.background = null
+        keyboardView?.background = null
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        currentEditorInfo = info
+        isLandscapeMode = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val inputType = info?.inputType ?: InputType.TYPE_CLASS_TEXT
+
+        inputBridge.onEditorStarted(
+            inputType = inputType,
+            telexEnabled = prefs.telexEnabled,
+            toneStyle = prefs.toneStyle
+        )
+        landscapeBuffer.configure(
+            telexEnabled = prefs.telexEnabled && !inputBridge.isPasswordField,
+            toneStyle = prefs.toneStyle
+        )
+        if (!restarting) {
+            landscapeBuffer.clear()
+            keyboardView?.hideQuickSettings()
+            showEmojiPicker(false)
+        }
+
+        val view = keyboardView ?: return
+        val typeClass = inputType and InputType.TYPE_MASK_CLASS
+        if (typeClass == InputType.TYPE_CLASS_NUMBER || typeClass == InputType.TYPE_CLASS_PHONE) {
+            view.setKeyboardMode(KeyboardMode.SYMBOLS)
+        } else {
+            view.setKeyboardMode(KeyboardMode.LETTERS)
+        }
+        syncConfigToViewAndEngine()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val wasLandscape = isLandscapeMode
+        val nowLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (wasLandscape != nowLandscape) {
+            isLandscapeMode = nowLandscape
+            if (wasLandscape && !nowLandscape) {
+                // Chuyển từ ngang về dọc: chốt phần đang soạn vào ô nhập để không mất chữ.
+                if (landscapeBuffer.hasText()) {
+                    val pending = landscapeBuffer.consumeAllForCommit()
+                    inputBridge.commitDirectText(currentInputConnection, pending)
+                }
+            } else {
+                // Chuyển từ dọc sang ngang: hoàn tất composing đang dở trong ô nhập.
+                inputBridge.finishComposing(currentInputConnection)
+            }
+            keyboardView?.onOrientationChanged()
+            syncConfigToViewAndEngine()
+        }
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (!isLandscapeStagingActive()) {
+            inputBridge.onSelectionChanged(
+                ic = currentInputConnection,
+                newSelStart = newSelStart,
+                newSelEnd = newSelEnd,
+                candidatesStart = candidatesStart,
+                candidatesEnd = candidatesEnd
+            )
+        }
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        keyboardView?.hideQuickSettings()
+        showEmojiPicker(false)
+        inputBridge.finishComposing(currentInputConnection)
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onEvaluateFullscreenMode(): Boolean {
+        return false
+    }
+
+    private fun isLandscapeStagingActive(): Boolean {
+        return isLandscapeMode && !inputBridge.isPasswordField
+    }
+
+    private fun syncConfigToViewAndEngine() {
+        if (!::prefs.isInitialized || !::inputBridge.isInitialized) return
+        val telexAllowed = prefs.telexEnabled && !inputBridge.isPasswordField
+        inputBridge.updateTelexSettings(
+            telexEnabled = prefs.telexEnabled,
+            toneStyle = prefs.toneStyle
+        )
+        landscapeBuffer.configure(
+            telexEnabled = telexAllowed,
+            toneStyle = prefs.toneStyle
+        )
+        keyboardView?.applyConfig(
+            themeMode = prefs.themeMode,
+            telexEnabled = telexAllowed,
+            vietnameseRowVisible = prefs.vietnameseRowVisible,
+            hapticEnabled = prefs.hapticEnabled,
+            soundEnabled = prefs.soundEnabled,
+            keyTransparencyPercent = prefs.keyTransparencyPercent,
+            bgTransparencyPercent = prefs.bgTransparencyPercent,
+            pressHighlightEnabled = prefs.pressHighlightEnabled,
+            pressHighlightColor = prefs.pressHighlightColor,
+            hapticStrengthPercent = prefs.hapticStrengthPercent,
+            heightMode = prefs.keyboardHeightMode
+        )
+        landscapePanelView?.applyTheme(
+            themeMode = prefs.themeMode,
+            keyTransparencyPercent = prefs.keyTransparencyPercent,
+            bgTransparencyPercent = prefs.bgTransparencyPercent,
+            isPixelMode = prefs.keyboardHeightMode.isPixelMode
+        )
+        if (!prefs.keyboardHeightMode.isFastNormalMode && isEmojiPickerVisible) {
+            showEmojiPicker(false)
+        }
+        emojiPanelView?.applyPalette(
+            KeyboardPalette.from(
+                mode = prefs.themeMode,
+                keyTransparencyPercent = prefs.keyTransparencyPercent,
+                bgTransparencyPercent = prefs.bgTransparencyPercent,
+                pressHighlightEnabled = prefs.pressHighlightEnabled,
+                pressHighlightColor = prefs.pressHighlightColor,
+                isPixelMode = prefs.keyboardHeightMode.isPixelMode
+            )
+        )
+        keyboardView?.let { kv ->
+            emojiPanelView?.setTargetHeight(kv.computeTargetHeightPx())
+        }
+        if (prefs.bgTransparencyPercent > 0) {
+            window?.window?.navigationBarColor = Color.TRANSPARENT
+        }
+        applyTransparentWindowStyle()
+        rootInputView?.requestLayout()
+        window?.window?.decorView?.requestLayout()
+        refreshLandscapePanelAndEnterLabel()
+    }
+
+    private fun refreshLandscapePanelAndEnterLabel() {
+        val staging = isLandscapeStagingActive()
+        landscapePanelView?.visibility = if (staging) View.VISIBLE else View.GONE
+        if (staging) {
+            landscapePanelView?.updateContent(
+                committed = landscapeBuffer.committedText(),
+                composing = landscapeBuffer.composingText()
+            )
+        }
+        val enterLabel = if (staging && landscapeBuffer.hasText()) {
+            getString(R.string.landscape_enter_commit)
+        } else {
+            resolveEnterLabel(currentEditorInfo)
+        }
+        keyboardView?.setEnterLabel(enterLabel)
+    }
+
+    override fun onCharKey(char: Char) {
+        if (isLandscapeStagingActive()) {
+            landscapeBuffer.inputChar(char)
+            refreshLandscapePanelAndEnterLabel()
+            return
+        }
+        inputBridge.commitCharacter(currentInputConnection, char)
+    }
+
+    override fun onDirectText(text: String) {
+        if (isLandscapeStagingActive()) {
+            landscapeBuffer.appendDirectText(text)
+            refreshLandscapePanelAndEnterLabel()
+            return
+        }
+        inputBridge.commitDirectText(currentInputConnection, text)
+    }
+
+    override fun onBackspace() {
+        if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
+            landscapeBuffer.backspace()
+            refreshLandscapePanelAndEnterLabel()
+            return
+        }
+        inputBridge.backspace(currentInputConnection)
+    }
+
+    override fun onBackspaceWord() {
+        if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
+            landscapeBuffer.deletePreviousWord()
+            refreshLandscapePanelAndEnterLabel()
+            return
+        }
+        inputBridge.deletePreviousWord(currentInputConnection)
+    }
+
+    override fun onSpace() {
+        if (isLandscapeStagingActive()) {
+            landscapeBuffer.inputChar(' ')
+            refreshLandscapePanelAndEnterLabel()
+            return
+        }
+        inputBridge.commitCharacter(currentInputConnection, ' ')
+    }
+
+    override fun onEnter() {
+        val ic = currentInputConnection ?: return
+        if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
+            val textToInsert = landscapeBuffer.consumeAllForCommit()
+            inputBridge.commitDirectText(ic, textToInsert)
+            refreshLandscapePanelAndEnterLabel()
+            return
+        }
+
+        inputBridge.finishComposing(ic)
+        val info = currentEditorInfo
+        val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
+        val hasEnterAction = actionId != EditorInfo.IME_ACTION_NONE &&
+            actionId != EditorInfo.IME_ACTION_UNSPECIFIED &&
+            (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0
+
+        if (hasEnterAction) {
+            ic.performEditorAction(actionId)
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
+    }
+
+    override fun onToggleTelex() {
+        if (!isLandscapeStagingActive()) {
+            inputBridge.finishComposing(currentInputConnection)
+        }
+        prefs.telexEnabled = !prefs.telexEnabled
+        syncConfigToViewAndEngine()
+    }
+
+    override fun onToggleVietRow() {
+        prefs.vietnameseRowVisible = !prefs.vietnameseRowVisible
+        syncConfigToViewAndEngine()
+    }
+
+    override fun onCycleTheme() {
+        prefs.themeMode = prefs.themeMode.next()
+        syncConfigToViewAndEngine()
+    }
+
+    override fun onCycleTransparency() {
+        prefs.cycleTransparencyPreset()
+        syncConfigToViewAndEngine()
+    }
+
+    override fun onOpenSettings() {
+        if (!isLandscapeStagingActive()) {
+            inputBridge.finishComposing(currentInputConnection)
+        }
+        val intent = Intent(this, SetupActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    override fun onOpenEmojiPicker() {
+        if (!prefs.keyboardHeightMode.isFastNormalMode) return
+        if (!isLandscapeStagingActive()) {
+            inputBridge.finishComposing(currentInputConnection)
+        }
+        showEmojiPicker(!isEmojiPickerVisible)
+    }
+
+    private fun showEmojiPicker(show: Boolean) {
+        isEmojiPickerVisible = show && prefs.keyboardHeightMode.isFastNormalMode
+        val kv = keyboardView
+        val ep = emojiPanelView
+        if (isEmojiPickerVisible && kv != null && ep != null) {
+            ep.setTargetHeight(kv.computeTargetHeightPx())
+            ep.openDefault()
+            kv.visibility = View.GONE
+            ep.visibility = View.VISIBLE
+        } else {
+            kv?.visibility = View.VISIBLE
+            ep?.visibility = View.GONE
+        }
+        rootInputView?.requestLayout()
+        window?.window?.decorView?.requestLayout()
+    }
+
+    override fun onCursorMove(steps: Int) {
+        if (steps == 0) return
+        if (isLandscapeStagingActive() && landscapeBuffer.hasText()) return
+        val ic = currentInputConnection ?: return
+        inputBridge.finishComposing(ic)
+        val keyCode = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        val count = kotlin.math.abs(steps).coerceAtMost(20)
+        repeat(count) {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        }
+    }
+
+    private fun resolveEnterLabel(info: EditorInfo?): String {
+        if (info == null) return "↵"
+        if (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0) return "↵"
+        return when (info.imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_SEND -> "Gửi"
+            EditorInfo.IME_ACTION_SEARCH -> "Tìm"
+            EditorInfo.IME_ACTION_GO -> "Đi"
+            EditorInfo.IME_ACTION_NEXT -> "Tiếp"
+            EditorInfo.IME_ACTION_DONE -> "Xong"
+            else -> "↵"
+        }
+    }
+}

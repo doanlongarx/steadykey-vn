@@ -1,0 +1,160 @@
+package com.steadykey.vn.keyboard
+
+import com.steadykey.vn.storage.KeyboardHeightMode
+import com.steadykey.vn.storage.KeyboardThemeMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KeyboardHeightModeAndPixelLayoutTest {
+
+    @Test
+    fun testHeightModeBehaviorFlags() {
+        assertFalse(KeyboardHeightMode.LARGE.isFastNormalMode)
+        assertFalse(KeyboardHeightMode.LARGE.isPixelMode)
+
+        assertTrue(KeyboardHeightMode.STANDARD.isFastNormalMode)
+        assertFalse(KeyboardHeightMode.STANDARD.isPixelMode)
+
+        assertTrue(KeyboardHeightMode.PIXEL.isFastNormalMode)
+        assertTrue(KeyboardHeightMode.PIXEL.isPixelMode)
+
+        assertEquals(KeyboardHeightMode.PIXEL, KeyboardHeightMode.fromPrefValue("pixel"))
+        assertEquals(KeyboardHeightMode.STANDARD, KeyboardHeightMode.fromPrefValue("standard"))
+        assertEquals(KeyboardHeightMode.LARGE, KeyboardHeightMode.fromPrefValue("unknown"))
+    }
+
+    @Test
+    fun testPixelLayoutHasToolbarDigitsAndSymmetricKeys() {
+        val metrics = KeyboardLayoutSpec.LayoutMetrics(
+            toolbarHeightPx = 120f,
+            topPaddingPx = 12f,
+            vietRowHeightPx = 120f,
+            keyRowHeightPx = 138f,
+            gapPx = 16.5f,
+            sidePaddingPx = 12f,
+            bottomPaddingPx = 30f,
+            backspaceExtraGapPx = 0f
+        )
+
+        val built = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            quickSettingsVisible = false,
+            transparencyPercent = 10,
+            isPixelMode = true
+        )
+
+        // Pixel toolbar is always visible even when quickSettingsVisible = false
+        assertEquals(5, built.toolbarItems.size)
+        assertEquals(KeyType.TOOLBAR_SETTINGS, built.toolbarItems.last().type)
+
+        // Top row carries subtle 1..0 hints and alternates
+        val row1 = built.keyRows[0]
+        assertEquals(10, row1.size)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"), row1.map { it.subLabel })
+        assertEquals(listOf("3", "ê"), row1[2].alternates)
+        assertEquals(listOf("9", "ô", "ơ"), row1[8].alternates)
+
+        // Row 3 Shift and Backspace are symmetric
+        val row3 = built.keyRows[2]
+        assertEquals(row3.first().weight, row3.last().weight, 0.001f)
+
+        // Row 4 Spacebar has Vietnamese label and Enter is symmetric with ?123
+        val row4 = built.keyRows[3]
+        assertEquals("Tiếng Việt", row4[2].label)
+        assertEquals(row4.first().weight, row4.last().weight, 0.001f)
+    }
+
+    @Test
+    fun testEmojiKeyEnabledOnlyInNormalAndPixelModes() {
+        val metrics = KeyboardLayoutSpec.LayoutMetrics(
+            toolbarHeightPx = 120f,
+            topPaddingPx = 12f,
+            vietRowHeightPx = 120f,
+            keyRowHeightPx = 138f,
+            gapPx = 16.5f,
+            sidePaddingPx = 12f,
+            bottomPaddingPx = 30f,
+            backspaceExtraGapPx = 0f
+        )
+
+        val fastBuilt = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.PEBBLE_SLATE,
+            enterLabel = "↵",
+            metrics = metrics,
+            quickSettingsVisible = false,
+            transparencyPercent = 10,
+            isPixelMode = true,
+            showEmojiKey = true
+        )
+        assertEquals(6, fastBuilt.keyRows[3].size)
+        assertEquals(KeyType.EMOJI, fastBuilt.keyRows[3][1].type)
+
+        val parkinsonBuilt = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.PEBBLE_SLATE,
+            enterLabel = "↵",
+            metrics = metrics,
+            quickSettingsVisible = false,
+            transparencyPercent = 10,
+            isPixelMode = false,
+            showEmojiKey = false
+        )
+        assertEquals(5, parkinsonBuilt.keyRows[3].size)
+        assertTrue(parkinsonBuilt.keyRows[3].none { it.type == KeyType.EMOJI })
+
+        // Verify Pebble theme and EmojiData catalog
+        assertEquals(KeyboardThemeMode.PEBBLE_SLATE, KeyboardThemeMode.fromPrefValue("pebble_slate"))
+        assertTrue(EmojiData.Category.SMILEYS.items.isNotEmpty())
+        assertTrue(EmojiData.Category.KAOMOJI.isWideText)
+        assertTrue(EmojiData.Category.KAOMOJI.items.contains(":))"))
+    }
+
+    @Test
+    fun testStandardAndLargeHideToolbarByDefault() {
+        val metrics = KeyboardLayoutSpec.LayoutMetrics(
+            toolbarHeightPx = 140f,
+            topPaddingPx = 15f,
+            vietRowHeightPx = 120f,
+            keyRowHeightPx = 141f,
+            gapPx = 15f,
+            sidePaddingPx = 12f,
+            bottomPaddingPx = 18f,
+            backspaceExtraGapPx = 18f
+        )
+
+        val built = KeyboardLayoutSpec.build(
+            widthPx = 1080,
+            mode = KeyboardMode.LETTERS,
+            shiftState = ShiftState.LOWER,
+            telexEnabled = true,
+            vietnameseRowVisible = false,
+            themeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            enterLabel = "↵",
+            metrics = metrics,
+            quickSettingsVisible = false,
+            transparencyPercent = 10,
+            isPixelMode = false
+        )
+
+        assertTrue(built.toolbarItems.isEmpty())
+        assertTrue(built.keyRows[0].all { it.subLabel.isEmpty() })
+    }
+}

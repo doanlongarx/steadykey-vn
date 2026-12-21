@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SteadyKey VN</string>
+    <string name="ime_name">SteadyKey VN (Telex Parkinson)</string>
+    <string name="subtype_vi_telex">Tiếng Việt (Telex – Phím lớn)</string>
+
+    <string name="setup_title">SteadyKey VN</string>
+    <string name="setup_subtitle">Bàn phím Tiếng Việt phím lớn dành cho người mắc bệnh Parkinson</string>
+    <string name="setup_stage_badge">Giai đoạn 1: Khung IME • Canvas phím lớn • Bộ gõ Telex • Direct Boot</string>
+
+    <string name="status_enabled_and_active">Trạng thái: Đã bật và đang là bàn phím mặc định.</string>
+    <string name="status_enabled_not_active">Trạng thái: Đã bật, hãy bấm \"Chọn SteadyKey VN\" để sử dụng.</string>
+    <string name="status_not_enabled">Trạng thái: Chưa bật. Hãy bấm \"Bật trong Cài đặt\" trước.</string>
+
+    <string name="btn_enable_ime">1. Bật SteadyKey VN trong Cài đặt</string>
+    <string name="btn_pick_ime">2. Chọn SteadyKey VN làm bàn phím</string>
+
+    <string name="section_telex">Bộ gõ Tiếng Việt (Telex)</string>
+    <string name="toggle_telex">Bật bộ gõ Tiếng Việt Telex</string>
+    <string name="toggle_viet_row">Hiện hàng phím riêng: đ â ê ô ă ơ ư</string>
+    <string name="tone_style_label">Quy tắc đặt dấu thanh</string>
+    <string name="tone_style_modern">Kiểu mới (hoà, thuý, khoẻ)</string>
+    <string name="tone_style_classic">Kiểu cũ (hòa, thúy, khỏe)</string>
+
+    <string name="section_appearance">Hiển thị &amp; Phản hồi</string>
+    <string name="keyboard_height_label">Chế độ &amp; chiều cao bàn phím</string>
+    <string name="height_large">Phím lớn Parkinson (58dp – dễ bấm)</string>
+    <string name="height_standard">Chiều cao thông thường (47dp – gõ nhanh)</string>
+    <string name="height_pixel">Bàn phím Pixel / Gboard (giao diện &amp; gõ nhanh)</string>
+    <string name="theme_label">Màu giao diện</string>
+    <string name="theme_dark">Nền tối</string>
+    <string name="theme_ocean_teal">Xanh lục lam</string>
+    <string name="theme_pebble_slate">Phím tròn Pebble (Xám–Xanh)</string>
+    <string name="theme_light">Nền sáng</string>
+    <string name="theme_yellow_black">Vàng – Đen</string>
+    <string name="key_transparency_label">Độ trong suốt mặt phím: %1$d%%</string>
+    <string name="bg_transparency_label">Độ trong suốt nền bàn phím: %1$d%%</string>
+    <string name="transparency_hint" formatted="false">Áp dụng cho tất cả giao diện (0% đặc, 90–100% xuyên nền)</string>
+    <string name="toggle_bg_blur">Làm mờ nền phía sau (Blur)</string>
+    <string name="bg_blur_strength_label">Độ làm mờ nền (Blur): %1$d%%</string>
+    <string name="bg_blur_unsupported_note">Thiết bị Android dưới 12 hoặc đang tắt hiệu ứng làm mờ hệ thống.</string>
+    <string name="toggle_press_highlight">Đổi màu phím khi nhấn</string>
+    <string name="press_color_label">Màu khi nhấn phím: %1$s</string>
+    <string name="toggle_haptic">Phản hồi rung khi nhấn phím</string>
+    <string name="haptic_strength_label">Độ mạnh rung: %1$d%% (%2$d ms)</string>
+    <string name="toggle_sound">Âm thanh nhấn phím</string>
+
+    <string name="section_test">Vùng gõ thử</string>
+    <string name="test_input_hint">Chạm vào đây để gõ thử tiếng Việt (ví dụ: thuongwf, hoaf, ddd, ass)...</string>
+    <string name="btn_clear_test">Xóa ô gõ thử</string>
+
+    <string name="section_privacy">Quyền riêng tư &amp; Hoạt động ngoại tuyến</string>
+    <string name="privacy_notice">Xử lý cảm ứng và bộ gõ Telex hoạt động 100% offline, không gửi nội dung gõ đi đâu. Trong ô mật khẩu, hệ thống tự động tắt bộ gõ composing và gợi ý từ để bảo mật. Cấu hình thiết yếu được lưu trong Device Protected Storage để hoạt động ngay cả trước khi mở khóa màn hình (Direct Boot).</string>
+
+    <string name="landscape_panel_hint">Gõ nội dung tại đây, bấm \"Nhập ↵\" để đưa vào ô đang chọn...</string>
+    <string name="landscape_panel_clear">Xóa</string>
+    <string name="landscape_panel_clear_desc">Xóa toàn bộ nội dung đang gõ</string>
+    <string name="landscape_enter_commit">Nhập ↵</string>
+</resources>

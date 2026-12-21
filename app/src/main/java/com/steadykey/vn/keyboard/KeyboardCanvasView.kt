@@ -1,0 +1,1524 @@
+package com.steadykey.vn.keyboard
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.util.AttributeSet
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.PopupWindow
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.steadykey.vn.storage.DeviceProtectedPrefs
+import com.steadykey.vn.storage.KeyboardHeightMode
+import com.steadykey.vn.storage.KeyboardThemeMode
+import com.steadykey.vn.storage.PressHighlightColor
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Giao diện bàn phím thuần Custom View / Canvas (không dùng Jetpack Compose)
+ * để đảm bảo phản hồi mượt 1–2 khung hình (~16–32ms ở 60Hz).
+ *
+ * Đặc điểm GĐ1:
+ * - Bàn phím QWERTY phím lớn, khoảng cách thoáng, nút Backspace lớn tách biệt.
+ * - Vùng thanh công cụ phía trên hàng phím đầu chừa không gian cho popup phóng to không bị cắt.
+ * - Popup phóng to nằm phía trên ngón tay; sẵn sàng slot [popupProgress] cho vòng tròn Dwell ở GĐ2.
+ * - Theo dõi 1 pointer đầu tiên (bỏ qua chạm đa điểm/lòng bàn tay).
+ * - Nhả tay mới nhận phím (Release-to-Register), ACTION_CANCEL không xuất ký tự.
+ * - Nhấn giữ d/a/e/o/u mở popup chọn nhanh đ/â/ă/ê/ô/ơ/ư; nhấn giữ Backspace xóa theo từng từ.
+ * - Tích hợp TalkBack đầy đủ qua [KeyboardAccessibilityHelper].
+ */
+class KeyboardCanvasView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+
+    var actionListener: KeyboardActionListener? = null
+    var onQuickSettingsVisibilityChanged: ((Boolean) -> Unit)? = null
+
+    private val density = resources.displayMetrics.density
+
+    private var themeMode: KeyboardThemeMode = KeyboardThemeMode.HIGH_CONTRAST_DARK
+    private var heightMode: KeyboardHeightMode = KeyboardHeightMode.LARGE
+    private var keyTransparencyPercent: Int = DeviceProtectedPrefs.DEFAULT_KEY_TRANSPARENCY
+    private var bgTransparencyPercent: Int = DeviceProtectedPrefs.DEFAULT_BG_TRANSPARENCY
+    private var pressHighlightEnabled: Boolean = true
+    private var pressHighlightColor: PressHighlightColor = PressHighlightColor.THEME_DEFAULT
+    private var palette: KeyboardPalette = KeyboardPalette.from(
+        mode = themeMode,
+        keyTransparencyPercent = keyTransparencyPercent,
+        bgTransparencyPercent = bgTransparencyPercent,
+        pressHighlightEnabled = pressHighlightEnabled,
+        pressHighlightColor = pressHighlightColor,
+        isPixelMode = heightMode.isPixelMode
+    )
+    private var mode: KeyboardMode = KeyboardMode.LETTERS
+    private var shiftState: ShiftState = ShiftState.LOWER
+    private var telexEnabled: Boolean = true
+    private var vietnameseRowVisible: Boolean = false
+    private var hapticEnabled: Boolean = true
+    private var hapticStrengthPercent: Int = DeviceProtectedPrefs.DEFAULT_HAPTIC_STRENGTH
+    private var soundEnabled: Boolean = false
+    private var enterLabel: String = "↵"
+    private var bottomInsetPx: Int = 0
+    private var quickSettingsVisible: Boolean = false
+    private var quickSettingsOpenedOnHold: Boolean = false
+
+    private var lastShiftTapTimeMs: Long = 0L
+
+    private var layout: KeyboardLayoutSpec.BuiltLayout = KeyboardLayoutSpec.BuiltLayout(
+        toolbarItems = emptyList(),
+        keyRows = emptyList(),
+        allItems = emptyList()
+    )
+
+    // Trạng thái chạm:
+    // - Chế độ Parkinson (LARGE): chỉ 1 pointer đầu tiên để chống chạm nhầm / lòng bàn tay.
+    // - Chế độ gõ nhanh (STANDARD / PIXEL): hỗ trợ nhấn chồng 2 ngón (rollover), Shift + chữ,
+    //   vuốt Space di chuyển con trỏ, phản hồi ngay lúc chạm xuống.
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var shiftChordPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var activeKey: KeyItem? = null
+    private var feedbackGivenOnDown: Boolean = false
+    private var isShowingAlternates: Boolean = false
+    private var selectedAlternateIndex: Int = 0
+    private var popupProgress: Float = 0f
+    private var spaceDownX: Float = 0f
+    private var lastCursorStepX: Float = 0f
+    private var isSpaceCursorDragging: Boolean = false
+    private var backspaceFastTickCount: Int = 0
+    private var useFloatingPopup: Boolean = false
+    private val windowLocation = IntArray(2)
+    private val popupOverlayView = KeyPopupOverlayView(context)
+    private val floatingPopupWindow = PopupWindow(
+        popupOverlayView,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        false
+    ).apply {
+        isTouchable = false
+        isFocusable = false
+        isClippingEnabled = false
+        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        animationStyle = 0
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val altPopupRunnable = Runnable {
+        val key = activeKey ?: return@Runnable
+        if (key.type == KeyType.CHARACTER && key.alternates.isNotEmpty()) {
+            isShowingAlternates = true
+            selectedAlternateIndex = 0
+            triggerHaptic(isLight = true)
+            syncPopupOverlay()
+            invalidate()
+        }
+    }
+
+    private val backspaceRepeatRunnable = object : Runnable {
+        override fun run() {
+            val key = activeKey ?: return
+            if (key.type != KeyType.BACKSPACE) return
+            if (heightMode.isFastNormalMode) {
+                backspaceFastTickCount++
+                if (backspaceFastTickCount <= FAST_BACKSPACE_CHAR_TICKS) {
+                    actionListener?.onBackspace()
+                    triggerHaptic(isLight = true)
+                    mainHandler.postDelayed(this, FAST_BACKSPACE_CHAR_INTERVAL_MS)
+                } else {
+                    backspaceWordDeletedOnHold = true
+                    actionListener?.onBackspaceWord()
+                    triggerHaptic(isLight = true)
+                    mainHandler.postDelayed(this, FAST_BACKSPACE_WORD_INTERVAL_MS)
+                }
+            } else {
+                backspaceWordDeletedOnHold = true
+                actionListener?.onBackspaceWord()
+                triggerHaptic(isLight = true)
+                mainHandler.postDelayed(this, BACKSPACE_REPEAT_INTERVAL_MS)
+            }
+        }
+    }
+    private var backspaceWordDeletedOnHold: Boolean = false
+
+    private val quickSettingsLongPressRunnable = Runnable {
+        val key = activeKey ?: return@Runnable
+        if (key.type == KeyType.MODE_SYMBOLS || key.type == KeyType.MODE_LETTERS) {
+            quickSettingsOpenedOnHold = true
+            setQuickSettingsVisible(!quickSettingsVisible)
+            triggerHaptic(isLight = true)
+            announceForAccessibility(
+                if (quickSettingsVisible) "Đã mở thanh cài đặt nhanh" else "Đã ẩn thanh cài đặt nhanh"
+            )
+        }
+    }
+
+    private val hapticHelper = HapticFeedbackHelper(context)
+    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+
+    // Pre-allocated Paint/RectF objects: tuyệt đối KHÔNG cấp phát trong onDraw().
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val normalTypeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = boldTypeface
+    }
+    private val subLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+        typeface = normalTypeface
+    }
+    private val toolbarTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = boldTypeface
+    }
+    private val popupTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = boldTypeface
+    }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val iconPath = Path()
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val gearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val lipRect = RectF()
+    private val sheenRect = RectF()
+    private val popupRect = RectF()
+    private val altCellRect = RectF()
+    private val ringRect = RectF()
+    private val fontMetrics = Paint.FontMetrics()
+
+    private val accessibilityHelper = KeyboardAccessibilityHelper(
+        hostView = this,
+        itemsProvider = { layout.allItems },
+        onActivateItem = { item -> activateKey(item, fromAccessibility = true) },
+        onLongActivateItem = { item ->
+            if (item.type == KeyType.MODE_SYMBOLS || item.type == KeyType.MODE_LETTERS) {
+                setQuickSettingsVisible(!quickSettingsVisible)
+                triggerHaptic(isLight = true)
+                announceForAccessibility(
+                    if (quickSettingsVisible) "Đã mở thanh cài đặt nhanh" else "Đã ẩn thanh cài đặt nhanh"
+                )
+                true
+            } else {
+                false
+            }
+        }
+    )
+
+    init {
+        isFocusable = true
+        isClickable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        ViewCompat.setAccessibilityDelegate(this, accessibilityHelper)
+
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            if (bottomInsetPx != navBars.bottom) {
+                bottomInsetPx = navBars.bottom
+                requestLayout()
+            }
+            insets
+        }
+    }
+
+    fun applyConfig(
+        themeMode: KeyboardThemeMode,
+        telexEnabled: Boolean,
+        vietnameseRowVisible: Boolean,
+        hapticEnabled: Boolean,
+        soundEnabled: Boolean,
+        keyTransparencyPercent: Int = 0,
+        bgTransparencyPercent: Int = 0,
+        pressHighlightEnabled: Boolean = true,
+        pressHighlightColor: PressHighlightColor = PressHighlightColor.THEME_DEFAULT,
+        hapticStrengthPercent: Int = DeviceProtectedPrefs.DEFAULT_HAPTIC_STRENGTH,
+        heightMode: KeyboardHeightMode = KeyboardHeightMode.LARGE
+    ) {
+        val sizeChanged = this.vietnameseRowVisible != vietnameseRowVisible || this.heightMode != heightMode
+        this.themeMode = themeMode
+        this.heightMode = heightMode
+        this.keyTransparencyPercent = keyTransparencyPercent.coerceIn(0, 90)
+        this.bgTransparencyPercent = bgTransparencyPercent.coerceIn(0, 100)
+        this.pressHighlightEnabled = pressHighlightEnabled
+        this.pressHighlightColor = pressHighlightColor
+        this.palette = KeyboardPalette.from(
+            mode = themeMode,
+            keyTransparencyPercent = this.keyTransparencyPercent,
+            bgTransparencyPercent = this.bgTransparencyPercent,
+            pressHighlightEnabled = this.pressHighlightEnabled,
+            pressHighlightColor = this.pressHighlightColor,
+            isPixelMode = this.heightMode.isPixelMode
+        )
+        this.telexEnabled = telexEnabled
+        this.vietnameseRowVisible = vietnameseRowVisible
+        this.hapticEnabled = hapticEnabled
+        this.hapticStrengthPercent = hapticStrengthPercent.coerceIn(
+            DeviceProtectedPrefs.MIN_HAPTIC_STRENGTH,
+            DeviceProtectedPrefs.MAX_HAPTIC_STRENGTH
+        )
+        this.soundEnabled = soundEnabled
+        rebuildLayout(width)
+        if (sizeChanged) {
+            requestLayout()
+        }
+        invalidate()
+    }
+
+    fun setEnterLabel(label: String) {
+        if (this.enterLabel != label) {
+            this.enterLabel = label
+            rebuildLayout(width)
+            invalidate()
+        }
+    }
+
+    fun setKeyboardMode(newMode: KeyboardMode) {
+        if (this.mode != newMode) {
+            this.mode = newMode
+            cancelActiveTouch()
+            rebuildLayout(width)
+            requestLayout()
+            invalidate()
+        }
+    }
+
+    fun onOrientationChanged() {
+        cancelActiveTouch()
+        rebuildLayout(width)
+        requestLayout()
+        invalidate()
+    }
+
+    fun hideQuickSettings() {
+        setQuickSettingsVisible(false)
+    }
+
+    private fun setQuickSettingsVisible(visible: Boolean) {
+        if (quickSettingsVisible == visible) return
+        quickSettingsVisible = visible
+        rebuildLayout(width)
+        syncPopupOverlay()
+        requestLayout()
+        invalidate()
+        onQuickSettingsVisibilityChanged?.invoke(visible)
+    }
+
+    private fun isLandscape(): Boolean {
+        return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }
+
+    /**
+     * Cập nhật tiến trình vòng tròn trong ô phóng to (sẽ được dùng bởi Dwell mode ở GĐ2).
+     */
+    fun setPopupProgress(progress: Float) {
+        popupProgress = progress.coerceIn(0f, 1f)
+        syncPopupOverlay()
+        invalidate()
+    }
+
+    private fun buildMetrics(): KeyboardLayoutSpec.LayoutMetrics {
+        val isStandard = heightMode == KeyboardHeightMode.STANDARD
+        val isPixel = heightMode.isPixelMode
+        if (isLandscape()) {
+            val screenHeightPx = resources.displayMetrics.heightPixels.toFloat()
+            val showVietRow = vietnameseRowVisible && mode == KeyboardMode.LETTERS
+            val reservedForPanelPx = dp(72f) + bottomInsetPx
+            val maxKeyboardPx = (screenHeightPx - reservedForPanelPx).coerceAtLeast(dp(170f))
+            val gapPx = dp(if (isPixel) 4.5f else if (isStandard) 3.5f else 4f)
+            val toolbarHeightPx = dp(if (isPixel) 32f else if (isStandard) 36f else 40f)
+            val topPaddingPx = dp(if (isPixel) 2f else 4f)
+            val vietRowHeightPx = if (showVietRow) dp(if (isStandard || isPixel) 30f else 34f) else 0f
+            val showToolbar = isPixel || quickSettingsVisible
+            val topSectionPx = if (showToolbar) toolbarHeightPx + gapPx else topPaddingPx
+            val rowGap = if (isPixel) gapPx * 1.55f else gapPx
+            val totalFixed = topSectionPx +
+                (if (showVietRow) vietRowHeightPx + rowGap else 0f) +
+                rowGap * 3f + dp(4f) + bottomInsetPx
+            val availableForRows = (maxKeyboardPx - totalFixed).coerceAtLeast(dp(if (isStandard || isPixel) 116f else 136f))
+            val keyRowHeightPx = if (isStandard || isPixel) {
+                (availableForRows / 4f).coerceIn(dp(30f), dp(38f))
+            } else {
+                (availableForRows / 4f).coerceIn(dp(34f), dp(46f))
+            }
+            return KeyboardLayoutSpec.LayoutMetrics(
+                toolbarHeightPx = toolbarHeightPx,
+                topPaddingPx = topPaddingPx,
+                vietRowHeightPx = vietRowHeightPx,
+                keyRowHeightPx = keyRowHeightPx,
+                gapPx = gapPx,
+                sidePaddingPx = dp(if (isPixel) 4f else if (isStandard) 5f else 6f),
+                bottomPaddingPx = dp(4f) + bottomInsetPx,
+                backspaceExtraGapPx = dp(if (isPixel) 0f else if (isStandard) 6f else 10f)
+            )
+        }
+
+        if (isPixel) {
+            return KeyboardLayoutSpec.LayoutMetrics(
+                toolbarHeightPx = dp(40f),
+                topPaddingPx = dp(4f),
+                vietRowHeightPx = dp(40f),
+                keyRowHeightPx = dp(46f),
+                gapPx = dp(5.5f),
+                sidePaddingPx = dp(4f),
+                bottomPaddingPx = dp(10f) + bottomInsetPx,
+                backspaceExtraGapPx = 0f
+            )
+        }
+
+        if (isStandard) {
+            return KeyboardLayoutSpec.LayoutMetrics(
+                toolbarHeightPx = dp(46f),
+                topPaddingPx = dp(5f),
+                vietRowHeightPx = dp(40f),
+                keyRowHeightPx = dp(47f),
+                gapPx = dp(5f),
+                sidePaddingPx = dp(4f),
+                bottomPaddingPx = dp(6f) + bottomInsetPx,
+                backspaceExtraGapPx = dp(6f)
+            )
+        }
+
+        val basePadding = dp(8f) + bottomInsetPx
+        return KeyboardLayoutSpec.LayoutMetrics(
+            toolbarHeightPx = dp(56f),
+            topPaddingPx = dp(6f),
+            vietRowHeightPx = dp(50f),
+            keyRowHeightPx = dp(58f),
+            gapPx = dp(6f),
+            sidePaddingPx = dp(5f),
+            bottomPaddingPx = basePadding,
+            backspaceExtraGapPx = dp(10f)
+        )
+    }
+
+    fun computeTargetHeightPx(): Int {
+        return KeyboardLayoutSpec.calculateRequiredHeight(
+            vietnameseRowVisible = vietnameseRowVisible && mode == KeyboardMode.LETTERS,
+            quickSettingsVisible = quickSettingsVisible,
+            metrics = buildMetrics(),
+            isPixelMode = heightMode.isPixelMode
+        )
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val measuredWidth = MeasureSpec.getSize(widthMeasureSpec)
+        val requiredHeight = computeTargetHeightPx()
+        setMeasuredDimension(measuredWidth, resolveSize(requiredHeight, heightMeasureSpec))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rebuildLayout(w)
+    }
+
+    private fun rebuildLayout(w: Int) {
+        if (w <= 0) return
+        layout = KeyboardLayoutSpec.build(
+            widthPx = w,
+            mode = mode,
+            shiftState = shiftState,
+            telexEnabled = telexEnabled,
+            vietnameseRowVisible = vietnameseRowVisible,
+            themeMode = themeMode,
+            enterLabel = enterLabel,
+            metrics = buildMetrics(),
+            quickSettingsVisible = quickSettingsVisible,
+            transparencyPercent = keyTransparencyPercent,
+            isPixelMode = heightMode.isPixelMode,
+            showEmojiKey = heightMode.isFastNormalMode
+        )
+        accessibilityHelper.invalidateRoot()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        // 1. Nền bàn phím (bỏ vẽ khi alpha = 0 để xuyên nền 100%).
+        if (Color.alpha(palette.background) > 0) {
+            bgPaint.color = palette.background
+            canvas.drawRect(0f, 0f, w, h, bgPaint)
+        }
+
+        // 2. Thanh công cụ phía trên:
+        // - Chế độ Pixel/Gboard: luôn hiện thanh công cụ tối giản không viền kiểu Gboard.
+        // - Chế độ LARGE / STANDARD: chỉ hiện khi nhấn giữ bánh răng trên phím ?123 / ABC.
+        val isStandard = heightMode == KeyboardHeightMode.STANDARD
+        val isPixel = heightMode.isPixelMode
+        val cornerRadius = dp(
+            when {
+                isPixel -> if (isLandscape()) 6f else 7f
+                isLandscape() -> if (isStandard) 8f else 10f
+                isStandard -> 9.5f
+                else -> 12.5f
+            }
+        )
+        strokePaint.strokeWidth = dp(palette.borderStrokeDp)
+        val showToolbar = (isPixel || quickSettingsVisible) && layout.toolbarItems.isNotEmpty()
+        if (showToolbar) {
+            val metrics = buildMetrics()
+            if (Color.alpha(palette.toolbarBg) > 0 && !isPixel) {
+                bgPaint.color = palette.toolbarBg
+                canvas.drawRect(0f, 0f, w, metrics.toolbarHeightPx, bgPaint)
+            }
+            if (Color.alpha(palette.toolbarDivider) > 0) {
+                bgPaint.color = palette.toolbarDivider
+                canvas.drawRect(0f, metrics.toolbarHeightPx - dp(1f), w, metrics.toolbarHeightPx, bgPaint)
+            }
+
+            // 3. Vẽ các nút thanh công cụ.
+            toolbarTextPaint.typeface = if (isPixel) normalTypeface else boldTypeface
+            toolbarTextPaint.textSize = sp(
+                when {
+                    isPixel -> if (isLandscape()) 12f else 13f
+                    layout.toolbarItems.size >= 5 -> 13.5f
+                    else -> 15f
+                }
+            )
+            for (i in layout.toolbarItems.indices) {
+                val item = layout.toolbarItems[i]
+                val isPressed = activeKey?.id == item.id
+                if (isPixel) {
+                    drawPixelToolbarItem(canvas, item, isPressed)
+                } else {
+                    drawKeyBackground(canvas, item, isPressed, cornerRadius)
+                    toolbarTextPaint.color = resolveKeyTextColor(item, isPressed)
+                    drawCenteredText(canvas, item.label, item.bounds, toolbarTextPaint)
+                }
+            }
+        }
+
+        // 4. Vẽ các hàng phím chính.
+        val isPebble = palette.isPebbleStyle
+        val keyCornerRadius = cornerRadius
+        val dotRadius = dp(2.8f)
+        textPaint.typeface = if (isPixel) normalTypeface else boldTypeface
+        for (r in layout.keyRows.indices) {
+            val row = layout.keyRows[r]
+            for (c in row.indices) {
+                val item = row[c]
+                val isPressed = activeKey?.id == item.id
+                val itemCornerRadius = when {
+                    isPebble -> min(item.bounds.width(), item.bounds.height()) / 2f
+                    isPixel && (item.type == KeyType.ENTER || item.type == KeyType.MODE_SYMBOLS || item.type == KeyType.MODE_LETTERS || item.type == KeyType.EMOJI) -> {
+                        item.bounds.height() / 2f
+                    }
+                    else -> keyCornerRadius
+                }
+                drawKeyBackground(canvas, item, isPressed, itemCornerRadius)
+
+                val fgColor = resolveKeyTextColor(item, isPressed)
+                if (item.type == KeyType.EMOJI) {
+                    drawEmojiKeyIcon(canvas, item, fgColor)
+                } else if (isPixel && drawPixelVectorKeyIcon(canvas, item, fgColor)) {
+                    // Đã vẽ icon vector sắc nét kiểu Pixel (Shift / Backspace / Enter).
+                } else {
+                    textPaint.textSize = when (item.type) {
+                        KeyType.SPACE -> sp(if (isPixel) 13f else if (isStandard) 14f else 15f)
+                        KeyType.ENTER, KeyType.MODE_SYMBOLS, KeyType.MODE_LETTERS -> sp(if (isPixel) 14f else if (isStandard) 15f else 16f)
+                        KeyType.BACKSPACE, KeyType.SHIFT -> sp(if (isStandard) 20f else 23f)
+                        else -> if (item.label.length > 1) {
+                            sp(if (isPixel || isStandard) 15.5f else 18f)
+                        } else {
+                            sp(if (isPixel) (if (isLandscape()) 19f else 22.5f) else if (isStandard) 21f else 24f)
+                        }
+                    }
+                    textPaint.color = fgColor
+                    drawCenteredText(canvas, item.label, item.bounds, textPaint)
+                }
+
+                // Thanh định vị (homing bar) nhỏ dưới phím F và J trên giao diện phím tròn Pebble như ảnh mẫu.
+                if (isPebble && item.type == KeyType.CHARACTER &&
+                    (item.code.equals("f", ignoreCase = true) || item.code.equals("j", ignoreCase = true))
+                ) {
+                    fillPaint.color = Color.argb(175, Color.red(fgColor), Color.green(fgColor), Color.blue(fgColor))
+                    val barW = dp(if (isLandscape()) 8f else 11f)
+                    val barH = dp(1.8f)
+                    val barY = item.bounds.bottom - dp(if (isLandscape()) 5.5f else 8f)
+                    sheenRect.set(
+                        item.bounds.centerX() - barW / 2f,
+                        barY - barH / 2f,
+                        item.bounds.centerX() + barW / 2f,
+                        barY + barH / 2f
+                    )
+                    canvas.drawRoundRect(sheenRect, barH / 2f, barH / 2f, fillPaint)
+                }
+
+                // Pixel top-row subtle digit hints (1..0).
+                if (isPixel && item.subLabel.isNotEmpty() && !isPressed) {
+                    subLabelPaint.color = palette.subLabelColor
+                    subLabelPaint.textSize = sp(if (isLandscape()) 8.5f else 9.5f)
+                    canvas.drawText(
+                        item.subLabel,
+                        item.bounds.right - dp(4.5f),
+                        item.bounds.top + dp(10.5f),
+                        subLabelPaint
+                    )
+                } else if (!isPixel && item.alternates.isNotEmpty() && !isPressed) {
+                    // Chấm nhỏ báo phím có ký tự tiếng Việt nhấn giữ (d/a/e/o/u).
+                    fillPaint.color = palette.hintDotColor
+                    canvas.drawCircle(
+                        item.bounds.right - dp(9f),
+                        item.bounds.top + dp(9f),
+                        dotRadius,
+                        fillPaint
+                    )
+                }
+
+                // Biểu tượng bánh răng màu chìm trên phím ?123 / ABC (chỉ dùng khi không ở chế độ Pixel).
+                if (!isPixel && (item.type == KeyType.MODE_SYMBOLS || item.type == KeyType.MODE_LETTERS)) {
+                    val mutedColor = Color.argb(
+                        120,
+                        Color.red(fgColor),
+                        Color.green(fgColor),
+                        Color.blue(fgColor)
+                    )
+                    val gearOuterRadius = dp(if (isLandscape()) 4.4f else 5.2f)
+                    drawGearIcon(
+                        canvas = canvas,
+                        cx = item.bounds.right - dp(10f),
+                        cy = item.bounds.top + dp(10f),
+                        outerRadius = gearOuterRadius,
+                        color = mutedColor
+                    )
+                }
+            }
+        }
+
+        // 5. Vẽ popup phóng to trực tiếp trên Canvas (trừ khi đang hiển thị bằng PopupWindow nổi phía trên hàng đầu).
+        val pressed = activeKey
+        if (pressed != null && shouldShowPopup(pressed) && !useFloatingPopup) {
+            if (isShowingAlternates && pressed.alternates.isNotEmpty()) {
+                drawAlternatesPopup(canvas, pressed)
+            } else {
+                drawPreviewPopup(canvas, pressed)
+            }
+        }
+    }
+
+    private fun drawKeyBackground(
+        canvas: Canvas,
+        item: KeyItem,
+        isPressed: Boolean,
+        cornerRadius: Float
+    ) {
+        val showPressed = isPressed && palette.pressHighlightEnabled
+
+        // Đế 3D mảnh phía dưới mặt phím (chỉ vẽ khi alpha > 0 để phím trong suốt sạch và thoáng).
+        val lipColor = when {
+            showPressed -> palette.keyPressedLip
+            item.type == KeyType.BACKSPACE -> palette.backspaceLip
+            item.type == KeyType.ENTER -> palette.enterLip
+            item.isActive -> palette.keyPressedLip
+            item.type != KeyType.CHARACTER && item.type != KeyType.SPACE -> palette.actionKeyLip
+            else -> palette.keyLip
+        }
+        if (Color.alpha(lipColor) > 0) {
+            if (palette.isPebbleStyle) {
+                // Vành lõm tối bao quanh phím tròn Pebble.
+                val rim = dp(1.6f)
+                lipRect.set(
+                    item.bounds.left - rim * 0.5f,
+                    item.bounds.top - rim * 0.25f,
+                    item.bounds.right + rim * 0.5f,
+                    item.bounds.bottom + rim * 1.15f
+                )
+            } else {
+                val lipOffset = dp(2.2f)
+                lipRect.set(
+                    item.bounds.left,
+                    item.bounds.top + dp(1.5f),
+                    item.bounds.right,
+                    item.bounds.bottom + lipOffset
+                )
+            }
+            fillPaint.color = lipColor
+            canvas.drawRoundRect(lipRect, cornerRadius, cornerRadius, fillPaint)
+        }
+
+        // Mặt phím chính.
+        val faceColor = when {
+            showPressed -> palette.keyPressedBg
+            item.type == KeyType.BACKSPACE -> palette.backspaceBg
+            item.type == KeyType.ENTER -> palette.enterBg
+            item.isActive -> palette.actionKeyActiveBg
+            item.type != KeyType.CHARACTER && item.type != KeyType.SPACE -> palette.actionKeyBg
+            else -> palette.keyBg
+        }
+        fillPaint.color = faceColor
+        canvas.drawRoundRect(item.bounds, cornerRadius, cornerRadius, fillPaint)
+
+        // Hiệu ứng matte ánh sáng nhẹ nửa trên phím tròn Pebble (chỉ vẽ khi độ trong suốt phím < 60%).
+        if (palette.isPebbleStyle && keyTransparencyPercent < 60 && !showPressed) {
+            val sheenAlpha = ((1f - keyTransparencyPercent / 60f) * 20f).toInt().coerceIn(0, 22)
+            fillPaint.color = Color.argb(sheenAlpha, 255, 255, 255)
+            sheenRect.set(
+                item.bounds.left + dp(2f),
+                item.bounds.top + dp(1.5f),
+                item.bounds.right - dp(2f),
+                item.bounds.top + item.bounds.height() * 0.52f
+            )
+            canvas.drawRoundRect(sheenRect, cornerRadius, cornerRadius, fillPaint)
+        }
+
+        val borderColor = when {
+            showPressed -> palette.keyPressedBorder
+            item.type == KeyType.BACKSPACE -> palette.backspaceBorder
+            else -> palette.keyBorder
+        }
+        if (Color.alpha(borderColor) > 0) {
+            strokePaint.color = borderColor
+            canvas.drawRoundRect(item.bounds, cornerRadius, cornerRadius, strokePaint)
+        }
+    }
+
+    private fun drawEmojiKeyIcon(canvas: Canvas, item: KeyItem, color: Int) {
+        val cx = item.bounds.centerX()
+        val cy = item.bounds.centerY()
+        val r = dp(if (isLandscape()) 8.2f else 9.6f)
+        iconPaint.color = color
+        iconPaint.strokeWidth = dp(if (isLandscape()) 1.55f else 1.75f)
+        iconFillPaint.color = color
+
+        canvas.drawCircle(cx, cy, r, iconPaint)
+        canvas.drawCircle(cx - r * 0.34f, cy - r * 0.22f, r * 0.13f, iconFillPaint)
+        canvas.drawCircle(cx + r * 0.34f, cy - r * 0.22f, r * 0.13f, iconFillPaint)
+        sheenRect.set(cx - r * 0.48f, cy - r * 0.28f, cx + r * 0.48f, cy + r * 0.52f)
+        canvas.drawArc(sheenRect, 20f, 140f, false, iconPaint)
+    }
+
+    private fun drawPixelToolbarItem(canvas: Canvas, item: KeyItem, isPressed: Boolean) {
+        val pillRadius = item.bounds.height() / 2f
+        if (isPressed && palette.pressHighlightEnabled) {
+            fillPaint.color = palette.keyPressedBg
+            canvas.drawRoundRect(item.bounds, pillRadius, pillRadius, fillPaint)
+        } else if (item.isActive) {
+            fillPaint.color = Color.argb(
+                42,
+                Color.red(palette.enterBg),
+                Color.green(palette.enterBg),
+                Color.blue(palette.enterBg)
+            )
+            canvas.drawRoundRect(item.bounds, pillRadius, pillRadius, fillPaint)
+        }
+        val fgColor = if (isPressed && palette.pressHighlightEnabled) {
+            palette.keyPressedText
+        } else if (item.isActive) {
+            palette.keyText
+        } else {
+            palette.subLabelColor
+        }
+        if (item.type == KeyType.TOOLBAR_SETTINGS) {
+            drawGearIcon(
+                canvas = canvas,
+                cx = item.bounds.centerX(),
+                cy = item.bounds.centerY(),
+                outerRadius = dp(if (isLandscape()) 7.2f else 8.4f),
+                color = fgColor
+            )
+        } else {
+            toolbarTextPaint.color = fgColor
+            drawCenteredText(canvas, item.label, item.bounds, toolbarTextPaint)
+        }
+    }
+
+    private fun drawPixelVectorKeyIcon(canvas: Canvas, item: KeyItem, color: Int): Boolean {
+        val cx = item.bounds.centerX()
+        val cy = item.bounds.centerY()
+        val size = dp(if (isLandscape()) 8.2f else 9.6f)
+        iconPaint.color = color
+        iconPaint.strokeWidth = dp(if (isLandscape()) 1.7f else 1.95f)
+        iconFillPaint.color = color
+
+        return when (item.type) {
+            KeyType.SHIFT -> {
+                iconPath.reset()
+                iconPath.moveTo(cx, cy - size)
+                iconPath.lineTo(cx + size * 0.95f, cy + size * 0.05f)
+                iconPath.lineTo(cx + size * 0.42f, cy + size * 0.05f)
+                iconPath.lineTo(cx + size * 0.42f, cy + size * 0.72f)
+                iconPath.lineTo(cx - size * 0.42f, cy + size * 0.72f)
+                iconPath.lineTo(cx - size * 0.42f, cy + size * 0.05f)
+                iconPath.lineTo(cx - size * 0.95f, cy + size * 0.05f)
+                iconPath.close()
+                if (shiftState == ShiftState.LOWER) {
+                    canvas.drawPath(iconPath, iconPaint)
+                } else {
+                    canvas.drawPath(iconPath, iconFillPaint)
+                }
+                if (shiftState == ShiftState.CAPS_LOCK) {
+                    canvas.drawLine(
+                        cx - size * 0.46f,
+                        cy + size * 1.05f,
+                        cx + size * 0.46f,
+                        cy + size * 1.05f,
+                        iconPaint
+                    )
+                }
+                true
+            }
+            KeyType.BACKSPACE -> {
+                val left = cx - size * 1.05f
+                val tipX = cx - size * 0.48f
+                val right = cx + size * 0.98f
+                val top = cy - size * 0.68f
+                val bottom = cy + size * 0.68f
+                iconPath.reset()
+                iconPath.moveTo(left, cy)
+                iconPath.lineTo(tipX, top)
+                iconPath.lineTo(right, top)
+                iconPath.lineTo(right, bottom)
+                iconPath.lineTo(tipX, bottom)
+                iconPath.close()
+                canvas.drawPath(iconPath, iconPaint)
+
+                val xCenter = (tipX + right) / 2f
+                val xr = size * 0.3f
+                canvas.drawLine(xCenter - xr, cy - xr, xCenter + xr, cy + xr, iconPaint)
+                canvas.drawLine(xCenter + xr, cy - xr, xCenter - xr, cy + xr, iconPaint)
+                true
+            }
+            KeyType.ENTER -> {
+                when (item.label) {
+                    "↵" -> {
+                        val right = cx + size * 0.78f
+                        val left = cx - size * 0.75f
+                        val top = cy - size * 0.55f
+                        val bottom = cy + size * 0.32f
+                        iconPath.reset()
+                        iconPath.moveTo(right, top)
+                        iconPath.lineTo(right, bottom)
+                        iconPath.lineTo(left, bottom)
+                        canvas.drawPath(iconPath, iconPaint)
+                        iconPath.reset()
+                        iconPath.moveTo(left + size * 0.42f, bottom - size * 0.42f)
+                        iconPath.lineTo(left, bottom)
+                        iconPath.lineTo(left + size * 0.42f, bottom + size * 0.42f)
+                        canvas.drawPath(iconPath, iconPaint)
+                        true
+                    }
+                    "Tìm" -> {
+                        val circleCx = cx - size * 0.16f
+                        val circleCy = cy - size * 0.16f
+                        val r = size * 0.56f
+                        canvas.drawCircle(circleCx, circleCy, r, iconPaint)
+                        canvas.drawLine(
+                            circleCx + r * 0.72f,
+                            circleCy + r * 0.72f,
+                            cx + size * 0.85f,
+                            cy + size * 0.85f,
+                            iconPaint
+                        )
+                        true
+                    }
+                    "Gửi" -> {
+                        iconPath.reset()
+                        iconPath.moveTo(cx - size * 0.82f, cy - size * 0.68f)
+                        iconPath.lineTo(cx + size * 0.9f, cy)
+                        iconPath.lineTo(cx - size * 0.82f, cy + size * 0.68f)
+                        iconPath.lineTo(cx - size * 0.42f, cy)
+                        iconPath.close()
+                        canvas.drawPath(iconPath, iconFillPaint)
+                        true
+                    }
+                    "Xong" -> {
+                        iconPath.reset()
+                        iconPath.moveTo(cx - size * 0.75f, cy + size * 0.05f)
+                        iconPath.lineTo(cx - size * 0.2f, cy + size * 0.62f)
+                        iconPath.lineTo(cx + size * 0.82f, cy - size * 0.55f)
+                        canvas.drawPath(iconPath, iconPaint)
+                        true
+                    }
+                    "Đi", "Tiếp" -> {
+                        val left = cx - size * 0.75f
+                        val right = cx + size * 0.75f
+                        canvas.drawLine(left, cy, right, cy, iconPaint)
+                        iconPath.reset()
+                        iconPath.moveTo(right - size * 0.45f, cy - size * 0.45f)
+                        iconPath.lineTo(right, cy)
+                        iconPath.lineTo(right - size * 0.45f, cy + size * 0.45f)
+                        canvas.drawPath(iconPath, iconPaint)
+                        true
+                    }
+                    else -> false
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun resolveKeyTextColor(item: KeyItem, isPressed: Boolean): Int {
+        val showPressed = isPressed && palette.pressHighlightEnabled
+        return when {
+            showPressed -> palette.keyPressedText
+            item.type == KeyType.BACKSPACE -> palette.backspaceText
+            item.type == KeyType.ENTER -> palette.enterText
+            item.isActive -> palette.actionKeyActiveText
+            item.type != KeyType.CHARACTER && item.type != KeyType.SPACE -> palette.actionKeyText
+            else -> palette.keyText
+        }
+    }
+
+    private fun computePopupRect(key: KeyItem, showingAlts: Boolean) {
+        val landscape = isLandscape()
+        val popupHeight = dp(if (landscape) 44f else 58f)
+        val popupWidth = if (showingAlts && key.alternates.isNotEmpty()) {
+            dp(if (landscape) 48f else 56f) * key.alternates.size + dp(8f)
+        } else {
+            max(key.bounds.width() * 1.32f, dp(if (landscape) 48f else 56f))
+        }
+        val left = (key.bounds.centerX() - popupWidth / 2f).coerceIn(dp(4f), (width - popupWidth - dp(4f)).coerceAtLeast(dp(4f)))
+        val bottom = key.bounds.top - dp(if (landscape) 4f else 6f)
+        val top = bottom - popupHeight
+        popupRect.set(left, top, left + popupWidth, bottom)
+    }
+
+    private fun syncPopupOverlay() {
+        val key = activeKey
+        if (key == null || !shouldShowPopup(key) || width <= 0) {
+            dismissFloatingPopup()
+            return
+        }
+        val showingAlts = isShowingAlternates && key.alternates.isNotEmpty()
+        computePopupRect(key, showingAlts)
+
+        // Khi popup vượt lên trên mép trên View (hàng phím đầu), dùng PopupWindow nổi để không cắt popup
+        // và không cần tạo vùng đệm làm mờ thừa phía trên bàn phím.
+        if (popupRect.top < dp(2f) && isAttachedToWindow && windowToken != null) {
+            useFloatingPopup = true
+            val landscape = isLandscape()
+            if (showingAlts) {
+                popupOverlayView.updateAlternates(palette, key.alternates, selectedAlternateIndex, landscape)
+            } else {
+                popupOverlayView.updatePreview(palette, key.label, popupProgress, landscape)
+            }
+            getLocationInWindow(windowLocation)
+            val popW = popupRect.width().toInt().coerceAtLeast(1)
+            val popH = popupRect.height().toInt().coerceAtLeast(1)
+            val screenX = windowLocation[0] + popupRect.left.toInt()
+            val screenY = windowLocation[1] + popupRect.top.toInt()
+            if (floatingPopupWindow.isShowing) {
+                floatingPopupWindow.update(screenX, screenY, popW, popH)
+            } else {
+                floatingPopupWindow.width = popW
+                floatingPopupWindow.height = popH
+                runCatching {
+                    floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, screenX, screenY)
+                }
+            }
+        } else {
+            dismissFloatingPopup()
+        }
+    }
+
+    private fun dismissFloatingPopup() {
+        useFloatingPopup = false
+        if (floatingPopupWindow.isShowing) {
+            runCatching { floatingPopupWindow.dismiss() }
+        }
+    }
+
+    private fun drawPreviewPopup(canvas: Canvas, key: KeyItem) {
+        val landscape = isLandscape()
+        computePopupRect(key, showingAlts = false)
+
+        fillPaint.color = palette.popupBg
+        val popupCorner = dp(if (palette.isPixelStyle) 14f else 12f)
+        canvas.drawRoundRect(popupRect, popupCorner, popupCorner, fillPaint)
+        if (Color.alpha(palette.popupBorder) > 0) {
+            strokePaint.color = palette.popupBorder
+            strokePaint.strokeWidth = dp(if (palette.isPixelStyle) 1f else 2.5f)
+            canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
+        }
+
+        // Vòng tròn tiến trình cho chế độ Dwell (sẵn sàng cho GĐ2; mặc định popupProgress = 0).
+        if (popupProgress > 0f) {
+            val inset = dp(6f)
+            val diameter = min(popupRect.width(), popupRect.height()) - inset * 2f
+            val rLeft = popupRect.centerX() - diameter / 2f
+            val rTop = popupRect.centerY() - diameter / 2f
+            ringRect.set(rLeft, rTop, rLeft + diameter, rTop + diameter)
+            ringPaint.strokeWidth = dp(4f)
+            ringPaint.color = palette.progressRingTrack
+            canvas.drawArc(ringRect, -90f, 360f, false, ringPaint)
+            ringPaint.color = palette.progressRingActive
+            canvas.drawArc(ringRect, -90f, 360f * popupProgress, false, ringPaint)
+        }
+
+        popupTextPaint.typeface = if (palette.isPixelStyle) normalTypeface else boldTypeface
+        popupTextPaint.textSize = sp(if (landscape) 24f else 32f)
+        popupTextPaint.color = palette.popupText
+        drawCenteredText(canvas, key.label, popupRect, popupTextPaint)
+    }
+
+    private fun drawAlternatesPopup(canvas: Canvas, key: KeyItem) {
+        val landscape = isLandscape()
+        val count = key.alternates.size
+        val cellWidth = dp(if (landscape) 48f else 56f)
+        computePopupRect(key, showingAlts = true)
+
+        fillPaint.color = palette.popupBg
+        val popupCorner = dp(if (palette.isPixelStyle) 14f else 12f)
+        canvas.drawRoundRect(popupRect, popupCorner, popupCorner, fillPaint)
+        if (Color.alpha(palette.popupBorder) > 0) {
+            strokePaint.color = palette.popupBorder
+            strokePaint.strokeWidth = dp(if (palette.isPixelStyle) 1f else 2.5f)
+            canvas.drawRoundRect(popupRect, popupCorner, popupCorner, strokePaint)
+        }
+
+        popupTextPaint.typeface = if (palette.isPixelStyle) normalTypeface else boldTypeface
+        popupTextPaint.textSize = sp(if (landscape) 22f else 28f)
+        for (i in 0 until count) {
+            val cellLeft = popupRect.left + dp(4f) + i * cellWidth
+            altCellRect.set(cellLeft, popupRect.top + dp(4f), cellLeft + cellWidth, popupRect.bottom - dp(4f))
+            if (i == selectedAlternateIndex) {
+                fillPaint.color = palette.popupAltSelectedBg
+                canvas.drawRoundRect(altCellRect, dp(8f), dp(8f), fillPaint)
+                popupTextPaint.color = palette.popupAltSelectedText
+            } else {
+                popupTextPaint.color = palette.popupText
+            }
+            drawCenteredText(canvas, key.alternates[i], altCellRect, popupTextPaint)
+        }
+    }
+
+    private fun drawGearIcon(canvas: Canvas, cx: Float, cy: Float, outerRadius: Float, color: Int) {
+        gearPaint.color = color
+        val ringRadius = outerRadius * 0.58f
+        val toothStart = outerRadius * 0.68f
+        gearPaint.strokeWidth = (outerRadius * 0.28f).coerceAtLeast(dp(1.2f))
+        canvas.drawCircle(cx, cy, ringRadius, gearPaint)
+
+        gearPaint.strokeWidth = (outerRadius * 0.26f).coerceAtLeast(dp(1.1f))
+        for (i in 0 until 8) {
+            val angle = i * (Math.PI / 4.0)
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            canvas.drawLine(
+                cx + toothStart * cosA,
+                cy + toothStart * sinA,
+                cx + outerRadius * cosA,
+                cy + outerRadius * sinA,
+                gearPaint
+            )
+        }
+    }
+
+    private fun drawCenteredText(canvas: Canvas, text: String, rect: RectF, paint: Paint) {
+        paint.getFontMetrics(fontMetrics)
+        val baseline = rect.centerY() - (fontMetrics.ascent + fontMetrics.descent) / 2f
+        canvas.drawText(text, rect.centerX(), baseline, paint)
+    }
+
+    private fun shouldShowPopup(key: KeyItem): Boolean {
+        return key.type == KeyType.CHARACTER
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
+                handlePointerDown(event.getX(0), event.getY(0))
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!heightMode.isFastNormalMode) {
+                    // Chế độ Parkinson: bỏ qua mọi ngón tay thứ 2 hoặc lòng bàn tay chạm thêm.
+                    return true
+                }
+                val newIdx = event.actionIndex
+                val newId = event.getPointerId(newIdx)
+                val newX = event.getX(newIdx)
+                val newY = event.getY(newIdx)
+                val newHit = findItemForTouch(newX, newY)
+                val current = activeKey
+
+                // Hỗ trợ tổ hợp Shift + phím chữ kiểu bàn phím phổ thông/Pixel.
+                if (current?.type == KeyType.SHIFT && newHit?.type == KeyType.CHARACTER) {
+                    clearPendingRunnables()
+                    shiftChordPointerId = activePointerId
+                    if (shiftState == ShiftState.LOWER) {
+                        shiftState = ShiftState.SHIFTED
+                        rebuildLayout(width)
+                    }
+                    activePointerId = newId
+                    handlePointerDown(newX, newY, fromRollover = true)
+                    return true
+                }
+
+                // Multi-touch rollover: gõ nhanh 2 ngón không bị nuốt chữ.
+                if (current != null &&
+                    (current.type == KeyType.CHARACTER || current.type == KeyType.SPACE) &&
+                    !isShowingAlternates &&
+                    !isSpaceCursorDragging
+                ) {
+                    clearPendingRunnables()
+                    activateKey(current, fromAccessibility = false, playFeedback = !feedbackGivenOnDown)
+                    activePointerId = newId
+                    handlePointerDown(newX, newY, fromRollover = true)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                if (pointerIndex < 0) return true
+                handlePointerMove(event.getX(pointerIndex), event.getY(pointerIndex))
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (pointerIndex >= 0 && event.getPointerId(pointerIndex) == activePointerId) {
+                    handlePointerUp(event.getX(pointerIndex), event.getY(pointerIndex))
+                }
+                if (liftedId == shiftChordPointerId) {
+                    shiftChordPointerId = MotionEvent.INVALID_POINTER_ID
+                    consumeSingleShiftIfNeeded()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedIndex = event.actionIndex
+                val liftedId = event.getPointerId(liftedIndex)
+                if (liftedId == shiftChordPointerId) {
+                    shiftChordPointerId = MotionEvent.INVALID_POINTER_ID
+                    consumeSingleShiftIfNeeded()
+                    return true
+                }
+                if (liftedId == activePointerId) {
+                    handlePointerUp(event.getX(liftedIndex), event.getY(liftedIndex))
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                cancelActiveTouch()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun handlePointerDown(x: Float, y: Float, fromRollover: Boolean = false) {
+        clearPendingRunnables()
+        isShowingAlternates = false
+        selectedAlternateIndex = 0
+        backspaceWordDeletedOnHold = false
+        backspaceFastTickCount = 0
+        quickSettingsOpenedOnHold = false
+        isSpaceCursorDragging = false
+        feedbackGivenOnDown = false
+        popupProgress = 0f
+
+        val hit = findItemForTouch(x, y)
+        activeKey = hit
+        if (hit != null) {
+            if (hit.type == KeyType.SPACE) {
+                spaceDownX = x
+                lastCursorStepX = x
+            }
+            if (heightMode.isFastNormalMode) {
+                triggerFeedback()
+                feedbackGivenOnDown = true
+            }
+            scheduleLongPressFor(hit)
+        }
+        if (fromRollover && activeKey?.type == KeyType.CHARACTER && shiftState == ShiftState.SHIFTED) {
+            val upperHit = findItemForTouch(x, y)
+            if (upperHit != null) {
+                activeKey = upperHit
+            }
+        }
+        syncPopupOverlay()
+        invalidate()
+    }
+
+    private fun handlePointerMove(x: Float, y: Float) {
+        val current = activeKey
+        if (isShowingAlternates && current != null && current.alternates.isNotEmpty()) {
+            val count = current.alternates.size
+            val relative = ((x - popupRect.left) / popupRect.width().coerceAtLeast(1f) * count).toInt()
+            val clamped = relative.coerceIn(0, count - 1)
+            if (clamped != selectedAlternateIndex) {
+                selectedAlternateIndex = clamped
+                triggerHaptic(isLight = true)
+                syncPopupOverlay()
+                invalidate()
+            }
+            return
+        }
+
+        // Vuốt ngang trên phím Space để di chuyển con trỏ (chế độ gõ nhanh / Pixel).
+        if (heightMode.isFastNormalMode && current?.type == KeyType.SPACE) {
+            val stepPx = dp(12f)
+            if (!isSpaceCursorDragging && abs(x - spaceDownX) >= dp(14f)) {
+                isSpaceCursorDragging = true
+                lastCursorStepX = x
+                triggerHaptic(isLight = true)
+            }
+            if (isSpaceCursorDragging) {
+                val delta = x - lastCursorStepX
+                val steps = (delta / stepPx).toInt()
+                if (steps != 0) {
+                    lastCursorStepX += steps * stepPx
+                    actionListener?.onCursorMove(steps)
+                    triggerHaptic(isLight = true)
+                }
+            }
+            return
+        }
+
+        val hit = findItemForTouch(x, y)
+        if (hit?.id != current?.id) {
+            clearPendingRunnables()
+            activeKey = hit
+            if (hit != null) {
+                if (hit.type == KeyType.SPACE) {
+                    spaceDownX = x
+                    lastCursorStepX = x
+                    isSpaceCursorDragging = false
+                }
+                scheduleLongPressFor(hit)
+            }
+            syncPopupOverlay()
+            invalidate()
+        }
+    }
+
+    private fun handlePointerUp(x: Float, y: Float) {
+        clearPendingRunnables()
+        val key = activeKey
+        val showingAlts = isShowingAlternates
+        val altIndex = selectedAlternateIndex
+        val wordDeleted = backspaceWordDeletedOnHold
+        val fastTicks = backspaceFastTickCount
+        val openedSettings = quickSettingsOpenedOnHold
+        val wasSpaceDragging = isSpaceCursorDragging
+        val needFeedback = !feedbackGivenOnDown
+
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        activeKey = null
+        isShowingAlternates = false
+        popupProgress = 0f
+        backspaceWordDeletedOnHold = false
+        backspaceFastTickCount = 0
+        quickSettingsOpenedOnHold = false
+        isSpaceCursorDragging = false
+        feedbackGivenOnDown = false
+        dismissFloatingPopup()
+
+        if (key != null) {
+            if (openedSettings || wasSpaceDragging) {
+                // Đã mở thanh cài đặt nhanh hoặc vừa vuốt con trỏ trên phím Space.
+            } else if (showingAlts && key.alternates.isNotEmpty()) {
+                val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
+                if (needFeedback) triggerFeedback()
+                if (chosen.length == 1) {
+                    actionListener?.onCharKey(chosen[0])
+                } else {
+                    actionListener?.onDirectText(chosen)
+                }
+                consumeSingleShiftIfNeeded()
+                if (!heightMode.isPixelMode) hideQuickSettings()
+            } else if (key.type == KeyType.BACKSPACE && (wordDeleted || fastTicks > 0)) {
+                // Đã xóa lặp trong lúc nhấn giữ, không xóa thêm 1 ký tự lúc nhả tay.
+            } else {
+                val releaseKey = findItemForTouch(x, y) ?: key
+                activateKey(releaseKey, fromAccessibility = false, playFeedback = needFeedback)
+            }
+        }
+        invalidate()
+    }
+
+    private fun cancelActiveTouch() {
+        clearPendingRunnables()
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        shiftChordPointerId = MotionEvent.INVALID_POINTER_ID
+        activeKey = null
+        isShowingAlternates = false
+        popupProgress = 0f
+        backspaceWordDeletedOnHold = false
+        backspaceFastTickCount = 0
+        quickSettingsOpenedOnHold = false
+        isSpaceCursorDragging = false
+        feedbackGivenOnDown = false
+        dismissFloatingPopup()
+        invalidate()
+    }
+
+    private fun scheduleLongPressFor(hit: KeyItem) {
+        val fast = heightMode.isFastNormalMode
+        when {
+            hit.type == KeyType.CHARACTER && hit.alternates.isNotEmpty() -> {
+                mainHandler.postDelayed(
+                    altPopupRunnable,
+                    if (fast) FAST_LONG_PRESS_ALT_MS else LONG_PRESS_ALT_MS
+                )
+            }
+            hit.type == KeyType.BACKSPACE -> {
+                mainHandler.postDelayed(
+                    backspaceRepeatRunnable,
+                    if (fast) FAST_BACKSPACE_INITIAL_DELAY_MS else BACKSPACE_INITIAL_DELAY_MS
+                )
+            }
+            !heightMode.isPixelMode &&
+                (hit.type == KeyType.MODE_SYMBOLS || hit.type == KeyType.MODE_LETTERS) -> {
+                mainHandler.postDelayed(
+                    quickSettingsLongPressRunnable,
+                    if (fast) FAST_LONG_PRESS_SETTINGS_MS else LONG_PRESS_SETTINGS_MS
+                )
+            }
+        }
+    }
+
+    private fun clearPendingRunnables() {
+        mainHandler.removeCallbacks(altPopupRunnable)
+        mainHandler.removeCallbacks(backspaceRepeatRunnable)
+        mainHandler.removeCallbacks(quickSettingsLongPressRunnable)
+    }
+
+    private fun activateKey(item: KeyItem, fromAccessibility: Boolean, playFeedback: Boolean = true) {
+        if (playFeedback) triggerFeedback()
+        val wasQuickSettingsVisible = quickSettingsVisible
+        val keepToolbar = heightMode.isPixelMode
+        val listener = actionListener ?: return
+        when (item.type) {
+            KeyType.CHARACTER -> {
+                if (item.output.length == 1) {
+                    listener.onCharKey(item.output[0])
+                } else {
+                    listener.onDirectText(item.output)
+                }
+                if (shiftChordPointerId == MotionEvent.INVALID_POINTER_ID) {
+                    consumeSingleShiftIfNeeded()
+                }
+            }
+            KeyType.SPACE -> listener.onSpace()
+            KeyType.BACKSPACE -> listener.onBackspace()
+            KeyType.ENTER -> listener.onEnter()
+            KeyType.SHIFT -> {
+                val now = System.currentTimeMillis()
+                val doubleTapWindow = if (heightMode.isFastNormalMode) {
+                    FAST_DOUBLE_TAP_CAPS_MS
+                } else {
+                    DOUBLE_TAP_CAPS_MS
+                }
+                shiftState = when (shiftState) {
+                    ShiftState.LOWER -> ShiftState.SHIFTED
+                    ShiftState.SHIFTED -> {
+                        if (now - lastShiftTapTimeMs <= doubleTapWindow) {
+                            ShiftState.CAPS_LOCK
+                        } else {
+                            ShiftState.LOWER
+                        }
+                    }
+                    ShiftState.CAPS_LOCK -> ShiftState.LOWER
+                }
+                lastShiftTapTimeMs = now
+                if (wasQuickSettingsVisible && !keepToolbar) {
+                    setQuickSettingsVisible(false)
+                } else {
+                    rebuildLayout(width)
+                    invalidate()
+                }
+                return
+            }
+            KeyType.MODE_SYMBOLS -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                setKeyboardMode(KeyboardMode.SYMBOLS)
+                return
+            }
+            KeyType.MODE_LETTERS -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                setKeyboardMode(KeyboardMode.LETTERS)
+                return
+            }
+            KeyType.EMOJI -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                listener.onOpenEmojiPicker()
+                return
+            }
+            KeyType.TOOLBAR_VN_EN -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                listener.onToggleTelex()
+                return
+            }
+            KeyType.TOOLBAR_VIET_ROW -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                listener.onToggleVietRow()
+                return
+            }
+            KeyType.TOOLBAR_THEME -> {
+                // Giữ thanh cài đặt mở để người dùng xem trực tiếp giao diện.
+                listener.onCycleTheme()
+                return
+            }
+            KeyType.TOOLBAR_TRANSPARENCY -> {
+                // Giữ thanh cài đặt mở để người dùng chỉnh trực tiếp độ trong suốt từng nấc.
+                listener.onCycleTransparency()
+                return
+            }
+            KeyType.TOOLBAR_SETTINGS -> {
+                if (!keepToolbar) setQuickSettingsVisible(false)
+                listener.onOpenSettings()
+                return
+            }
+        }
+        if (wasQuickSettingsVisible && !keepToolbar) {
+            setQuickSettingsVisible(false)
+        } else if (fromAccessibility) {
+            invalidate()
+        }
+    }
+
+    private fun consumeSingleShiftIfNeeded() {
+        if (shiftState == ShiftState.SHIFTED) {
+            shiftState = ShiftState.LOWER
+            rebuildLayout(width)
+            invalidate()
+        }
+    }
+
+    private fun findItemAt(x: Float, y: Float): KeyItem? {
+        val items = layout.allItems
+        for (i in items.indices) {
+            val item = items[i]
+            if (item.bounds.contains(x, y)) return item
+        }
+        return null
+    }
+
+    /**
+     * Ở chế độ Parkinson (LARGE): giữ đúng biên phím để tránh chạm trượt.
+     * Ở chế độ gõ nhanh (STANDARD / PIXEL): nếu chạm vào khe nhỏ giữa 2 phím thì bắt phím gần nhất trong hàng.
+     */
+    private fun findItemForTouch(x: Float, y: Float): KeyItem? {
+        val exact = findItemAt(x, y)
+        if (exact != null || !heightMode.isFastNormalMode) return exact
+
+        val rowSlack = dp(8f)
+        var bestItem: KeyItem? = null
+        var bestDist = Float.MAX_VALUE
+        for (r in layout.keyRows.indices) {
+            val row = layout.keyRows[r]
+            if (row.isEmpty()) continue
+            val rowTop = row[0].bounds.top - rowSlack
+            val rowBottom = row[0].bounds.bottom + rowSlack
+            if (y < rowTop || y > rowBottom) continue
+            for (c in row.indices) {
+                val item = row[c]
+                val dx = abs(x - item.bounds.centerX())
+                if (dx < bestDist) {
+                    bestDist = dx
+                    bestItem = item
+                }
+            }
+            if (bestItem != null) return bestItem
+        }
+        return null
+    }
+
+    private fun triggerFeedback() {
+        triggerHaptic(isLight = false)
+        if (soundEnabled) {
+            audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.7f)
+        }
+    }
+
+    private fun triggerHaptic(isLight: Boolean) {
+        if (!hapticEnabled) return
+        hapticHelper.vibrate(hapticStrengthPercent, isLight)
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (accessibilityHelper.dispatchHoverEvent(event)) {
+            return true
+        }
+        return super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (accessibilityHelper.dispatchKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        accessibilityHelper.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+
+    override fun onDetachedFromWindow() {
+        clearPendingRunnables()
+        dismissFloatingPopup()
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(value: Float): Float = value * density
+    private fun sp(value: Float): Float = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_SP,
+        value,
+        resources.displayMetrics
+    )
+
+    companion object {
+        // Thông số chế độ Parkinson (LARGE)
+        private const val LONG_PRESS_ALT_MS = 550L
+        private const val LONG_PRESS_SETTINGS_MS = 500L
+        private const val BACKSPACE_INITIAL_DELAY_MS = 480L
+        private const val BACKSPACE_REPEAT_INTERVAL_MS = 320L
+        private const val DOUBLE_TAP_CAPS_MS = 500L
+
+        // Thông số chế độ gõ nhanh thông thường (STANDARD / PIXEL)
+        private const val FAST_LONG_PRESS_ALT_MS = 260L
+        private const val FAST_LONG_PRESS_SETTINGS_MS = 350L
+        private const val FAST_BACKSPACE_INITIAL_DELAY_MS = 320L
+        private const val FAST_BACKSPACE_CHAR_INTERVAL_MS = 55L
+        private const val FAST_BACKSPACE_WORD_INTERVAL_MS = 180L
+        private const val FAST_BACKSPACE_CHAR_TICKS = 8
+        private const val FAST_DOUBLE_TAP_CAPS_MS = 320L
+    }
+}
