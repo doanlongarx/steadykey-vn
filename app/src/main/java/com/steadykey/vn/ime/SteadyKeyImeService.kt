@@ -62,6 +62,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onCreate() {
+        setTheme(R.style.Theme_SteadyKeyVN_Ime)
         super.onCreate()
         prefs = DeviceProtectedPrefs(this)
         hapticHelper = HapticFeedbackHelper(this)
@@ -209,7 +210,8 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         val win = targetWindow ?: return
         win.setFormat(PixelFormat.TRANSLUCENT)
         win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        // TUYỆT ĐỐI KHÔNG bật FLAG_BLUR_BEHIND vì cờ đó làm mờ cả màn hình phía trên bàn phím.
+        win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             win.isNavigationBarContrastEnforced = false
         }
@@ -221,38 +223,45 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             win.statusBarColor = Color.TRANSPARENT
         }
 
-        // Android 12+ (API 31+): Đặt CẢ blurBehindRadius (FLAG_BLUR_BEHIND ở tầng SurfaceFlinger)
-        // lẫn setBackgroundBlurRadius() — chỉ đặt nền trong suốt 1 lần trước khi bật blur để KHÔNG ghi đè
-        // BackgroundBlurDrawable của decorView.
+        // Android 12+ (API 31+): Chỉ dùng setBackgroundBlurRadius() để SurfaceFlinger CHỈ làm mờ
+        // đúng vùng nền bàn phím (BackgroundBlurDrawable của decorView), giữ màn hình phía trên sắc nét 100%.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val blurRadiusPx = if (::prefs.isInitialized && prefs.bgBlurEnabled) {
-                val radiusDp = 6f + (prefs.bgBlurPercent / 100f) * 34f
-                (radiusDp * resources.displayMetrics.density).toInt().coerceIn(16, 130)
+                val radiusDp = 4f + (prefs.bgBlurPercent / 100f) * 32f
+                (radiusDp * resources.displayMetrics.density).toInt().coerceIn(12, 120)
             } else {
                 0
             }
-            if (win.peekDecorView() == null || win.decorView.background == null) {
-                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            }
             val lp = win.attributes
-            if (lp != null) {
-                if (blurRadiusPx > 0) {
-                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    lp.blurBehindRadius = blurRadiusPx
-                } else {
-                    lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                    lp.blurBehindRadius = 0
-                }
+            if (lp != null && lp.blurBehindRadius != 0) {
+                lp.blurBehindRadius = 0
                 win.attributes = lp
             }
-            runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+            val decor = win.peekDecorView()
+            if (decor != null) {
+                if (decor.background == null) {
+                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                }
+                runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+                // Gọi lại sau khi ViewRootImpl attach hoàn toàn để BackgroundBlurDrawable luôn kích hoạt.
+                decor.post {
+                    runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+                }
+            }
         } else {
             win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             win.decorView.background = null
         }
 
-        // Xóa nền trên các container bên trong InputMethodService để không bị lớp nền đục che xuyên thấu.
+        // Xóa nền đục trên mọi container trung gian từ rootInputView tới dưới decorView
+        // (KHÔNG chạm vào decorView.background để giữ nguyên BackgroundBlurDrawable).
         win.findViewById<View>(android.R.id.inputArea)?.background = null
+        var parentView = rootInputView?.parent
+        val decorView = win.peekDecorView()
+        while (parentView is View && parentView !== decorView) {
+            parentView.background = null
+            parentView = parentView.parent
+        }
         rootInputView?.background = null
         keyboardView?.background = null
     }
