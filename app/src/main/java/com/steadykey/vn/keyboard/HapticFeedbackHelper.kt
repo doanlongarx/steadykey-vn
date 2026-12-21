@@ -33,11 +33,11 @@ class HapticFeedbackHelper(private val context: Context) {
 
     fun hasVibrator(): Boolean = vibrator?.hasVibrator() == true
 
-    fun vibrate(strengthPercent: Int, isLight: Boolean = false) {
+    fun vibrate(strengthPercent: Int, isLight: Boolean = false, crispFastMode: Boolean = false) {
         val vib = vibrator ?: return
         if (!vib.hasVibrator()) return
         executor.execute {
-            performVibrateSync(vib, strengthPercent, isLight)
+            performVibrateSync(vib, strengthPercent, isLight, crispFastMode)
         }
     }
 
@@ -50,12 +50,21 @@ class HapticFeedbackHelper(private val context: Context) {
         }
     }
 
-    private fun performVibrateSync(vib: Vibrator, strengthPercent: Int, isLight: Boolean) {
+    private fun performVibrateSync(
+        vib: Vibrator,
+        strengthPercent: Int,
+        isLight: Boolean,
+        crispFastMode: Boolean
+    ) {
         val clampedStrength = strengthPercent.coerceIn(
             DeviceProtectedPrefs.MIN_HAPTIC_STRENGTH,
             DeviceProtectedPrefs.MAX_HAPTIC_STRENGTH
         )
-        val durationMs = durationMsFor(clampedStrength, isLight)
+        val durationMs = if (crispFastMode) {
+            crispDurationMsFor(clampedStrength, isLight)
+        } else {
+            durationMsFor(clampedStrength, isLight)
+        }
         val amplitude = if (vib.hasAmplitudeControl()) {
             val baseAmp = 45f + (clampedStrength - 10) * (210f / 90f)
             val scaled = if (isLight) baseAmp * 0.65f else baseAmp
@@ -122,6 +131,23 @@ class HapticFeedbackHelper(private val context: Context) {
                 (baseMs * 0.6f).toLong().coerceAtLeast(10L)
             } else {
                 baseMs.toLong()
+            }
+        }
+
+        /**
+         * Xung rung ngắn và đanh kiểu Laban Key / Gboard cho các chế độ gõ nhanh (STANDARD / PIXEL),
+         * giúp gõ liên tục nhanh mà tay không có cảm giác bị "ì" hay nặng máy.
+         */
+        fun crispDurationMsFor(strengthPercent: Int, isLight: Boolean = false): Long {
+            val clamped = strengthPercent.coerceIn(
+                DeviceProtectedPrefs.MIN_HAPTIC_STRENGTH,
+                DeviceProtectedPrefs.MAX_HAPTIC_STRENGTH
+            )
+            val baseMs = 7f + (clamped - 10) * (17f / 90f)
+            return if (isLight) {
+                (baseMs * 0.65f).toLong().coerceAtLeast(5L)
+            } else {
+                baseMs.toLong().coerceAtLeast(7L)
             }
         }
 

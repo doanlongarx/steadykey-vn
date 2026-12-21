@@ -122,6 +122,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var downTouchY: Float = 0f
     private var feedbackGivenOnDown: Boolean = false
     private var downKeyAlreadyCommitted: Boolean = false
+    private var spaceLangPreviewLabel: String? = null
     private var isShowingAlternates: Boolean = false
     private var selectedAlternateIndex: Int = 0
     private var popupProgress: Float = 0f
@@ -164,8 +165,14 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private val popupLingerRunnable = Runnable {
         lingeringKey = null
-        dismissFloatingPopup()
+        spaceLangPreviewLabel = null
+        hideFloatingPopupContent()
         invalidate()
+    }
+    private val popupIdleDismissRunnable = Runnable {
+        if (activeKey == null && lingeringKey == null && spaceLangPreviewLabel == null) {
+            dismissFloatingPopup()
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1197,7 +1204,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
             key.type != KeyType.CHARACTER && key.type != KeyType.GLOBE_COMMA -> {
                 val label = popupDisplayLabel(key)
-                if (label.length >= 3) dp(if (landscape) 64f else 78f) else dp(if (landscape) 50f else 64f)
+                when {
+                    label.length >= 6 -> dp(if (landscape) 104f else 120f)
+                    label.length >= 3 -> dp(if (landscape) 64f else 78f)
+                    else -> dp(if (landscape) 50f else 64f)
+                }
             }
             isLabanStandard -> {
                 max(key.bounds.width() * 1.24f, dp(42f))
@@ -1297,10 +1308,31 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun hideFloatingPopupContent() {
-        dismissFloatingPopup()
+        useFloatingPopup = false
+        popupOverlayView.clearStrip()
+        if (floatingPopupWindow.isShowing) {
+            if (heightMode.isFastNormalMode && isAttachedToWindow) {
+                // Thu gọn về 1x1px nằm gọn trong góc dưới bàn phím để 0 IPC show/dismiss khi gõ nhanh,
+                // đồng thời tuyệt đối KHÔNG chạm/che thanh nhập liệu của app.
+                val parkX = windowLocation[0]
+                val parkY = windowLocation[1] + (height - 1).coerceAtLeast(0)
+                if (lastPopupWinX != parkX || lastPopupWinY != parkY || lastPopupWinW != 1 || lastPopupWinH != 1) {
+                    lastPopupWinX = parkX
+                    lastPopupWinY = parkY
+                    lastPopupWinW = 1
+                    lastPopupWinH = 1
+                    runCatching { floatingPopupWindow.update(parkX, parkY, 1, 1) }
+                }
+                mainHandler.removeCallbacks(popupIdleDismissRunnable)
+                mainHandler.postDelayed(popupIdleDismissRunnable, POPUP_IDLE_DISMISS_MS)
+            } else {
+                dismissFloatingPopup()
+            }
+        }
     }
 
     private fun dismissFloatingPopup() {
+        mainHandler.removeCallbacks(popupIdleDismissRunnable)
         useFloatingPopup = false
         lastPopupWinX = Int.MIN_VALUE
         lastPopupWinY = Int.MIN_VALUE
@@ -1441,7 +1473,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun popupDisplayLabel(key: KeyItem): String {
         return when (key.type) {
-            KeyType.SPACE -> "␣"
+            KeyType.SPACE -> spaceLangPreviewLabel ?: "␣"
             KeyType.BACKSPACE -> "⌫"
             KeyType.HALF_SWITCH -> if (parkinsonActiveHalf == KeyboardHalf.LEFT) "▶" else "◀"
             KeyType.ENTER -> key.label.ifEmpty { "↵" }
@@ -1457,6 +1489,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private fun shouldShowPopup(key: KeyItem): Boolean {
         if (key.type == KeyType.CHARACTER) return true
         if (key.type == KeyType.GLOBE_COMMA && isShowingAlternates) return true
+        if (key.type == KeyType.SPACE && spaceLangPreviewLabel != null) return true
         // Ở chế độ Parkinson Dwell, hiển thị ô popup + vòng xoay tiến trình trên MỌI phím dùng Dwell
         // (Space, Enter, Shift, Backspace, các nút công cụ...).
         if (!heightMode.isFastNormalMode && antiTremorProcessor.mode == TouchRegistrationMode.DWELL) {
@@ -1564,9 +1597,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private fun canCommitImmediatelyOnDown(key: KeyItem): Boolean {
         if (!heightMode.isFastNormalMode) return false
         return when (key.type) {
-            KeyType.CHARACTER -> key.alternates.isEmpty()
-            KeyType.BACKSPACE -> true
-            // Không commit Enter ở ACTION_DOWN để hỗ trợ nhấn giữ Enter (☺) mở Emoji.
+            // Ở chế độ gõ nhanh (Laban / Pixel): xuất TẤT CẢ ký tự chữ & số ngay ở ACTION_DOWN (0ms độ trễ)!
+            // Nếu người dùng giữ lâu chọn ký tự phụ (1..0 / đ â ê ô ă ơ ư), hệ thống sẽ tự thay thế ký tự vừa xuất.
+            KeyType.CHARACTER, KeyType.BACKSPACE -> true
             else -> false
         }
     }
@@ -1586,6 +1619,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         enterEmojiOpenedOnHold = false
         feedbackGivenOnDown = false
         downKeyAlreadyCommitted = false
+        spaceLangPreviewLabel = null
         popupProgress = 0f
         downTouchX = x
         downTouchY = y
@@ -1602,10 +1636,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 feedbackGivenOnDown = true
             }
             if (canCommitImmediatelyOnDown(hit)) {
-                // Xuất ký tự/xóa/Enter ngay lập tức ở ACTION_DOWN (độ trễ 0ms như bàn phím nhanh nhất).
+                // Xuất ký tự/xóa ngay lập tức ở ACTION_DOWN (độ trễ 0ms giống Laban Key!).
                 downKeyAlreadyCommitted = true
                 activateKey(hit, fromAccessibility = false, playFeedback = false)
-                if (hit.type == KeyType.BACKSPACE) {
+                if (hit.type == KeyType.BACKSPACE || (hit.type == KeyType.CHARACTER && hit.alternates.isNotEmpty())) {
                     scheduleLongPressFor(hit)
                 }
             } else {
@@ -1640,16 +1674,18 @@ class KeyboardCanvasView @JvmOverloads constructor(
         // Ấn giữ & vuốt ngang trái/phải trên phím Space để chuyển đổi ngôn ngữ (Vi ↔ En).
         if (current?.type == KeyType.SPACE) {
             val deltaX = x - spaceDownX
-            val thresholdPx = dp(36f)
+            val thresholdPx = dp(34f)
             if (abs(deltaX) >= thresholdPx) {
-                if (!isSpaceLangSwiping) {
-                    isSpaceLangSwiping = true
-                }
+                isSpaceLangSwiping = true
                 if (!spaceLangSwitchedInGesture) {
                     spaceLangSwitchedInGesture = true
                     spaceDownX = x
                     triggerHaptic(isLight = true)
+                    val nextIsVi = !telexEnabled
+                    spaceLangPreviewLabel = if (nextIsVi) "Tiếng Việt" else "English"
                     actionListener?.onToggleTelex()
+                    syncPopupOverlay()
+                    invalidate()
                 }
             } else if (abs(deltaX) <= dp(12f)) {
                 spaceLangSwitchedInGesture = false
@@ -1702,6 +1738,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val openedEmojiOnEnter = enterEmojiOpenedOnHold
         val needFeedback = !feedbackGivenOnDown
         val alreadyCommitted = downKeyAlreadyCommitted
+        val hadSpacePreview = spaceLangPreviewLabel != null
 
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeKey = null
@@ -1719,19 +1756,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
         if (key != null) {
             recordFadingKey(key.id)
-            if (openedSettings || wasSpaceDragging || openedEmojiOnEnter) {
+            if (showingAlts && key.alternates.isNotEmpty()) {
                 hideFloatingPopupContent()
-            } else if (alreadyCommitted) {
-                // Đã xuất ngay lúc ACTION_DOWN (0ms), chỉ giữ nhẹ popup thoáng qua rồi tắt.
-                if (heightMode.isFastNormalMode && shouldShowPopup(key)) {
-                    lingeringKey = key
-                    mainHandler.removeCallbacks(popupLingerRunnable)
-                    mainHandler.postDelayed(popupLingerRunnable, POPUP_LINGER_MS)
-                } else {
-                    hideFloatingPopupContent()
-                }
-            } else if (showingAlts && key.alternates.isNotEmpty()) {
-                hideFloatingPopupContent()
+                spaceLangPreviewLabel = null
                 if (key.type == KeyType.GLOBE_COMMA) {
                     if (needFeedback) triggerFeedback()
                     when (altIndex.coerceIn(0, key.alternates.lastIndex)) {
@@ -1741,6 +1768,10 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     }
                     if (!heightMode.isPixelMode) hideQuickSettings()
                 } else {
+                    // Nếu phím chữ đã được xuất tức thì ở ACTION_DOWN -> xóa 1 ký tự vừa xuất rồi thay bằng ký tự phụ!
+                    if (alreadyCommitted) {
+                        actionListener?.onBackspace()
+                    }
                     val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
                     if (needFeedback) triggerFeedback()
                     if (chosen.length == 1) {
@@ -1752,6 +1783,24 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     }
                     consumeSingleShiftIfNeeded()
                     if (!heightMode.isPixelMode) hideQuickSettings()
+                }
+            } else if (openedSettings || wasSpaceDragging || openedEmojiOnEnter) {
+                if (hadSpacePreview) {
+                    lingeringKey = key
+                    mainHandler.removeCallbacks(popupLingerRunnable)
+                    mainHandler.postDelayed(popupLingerRunnable, 360L)
+                } else {
+                    spaceLangPreviewLabel = null
+                    hideFloatingPopupContent()
+                }
+            } else if (alreadyCommitted) {
+                // Đã xuất ngay lúc ACTION_DOWN (0ms), chỉ giữ nhẹ popup thoáng qua rồi tắt.
+                if (heightMode.isFastNormalMode && shouldShowPopup(key)) {
+                    lingeringKey = key
+                    mainHandler.removeCallbacks(popupLingerRunnable)
+                    mainHandler.postDelayed(popupLingerRunnable, POPUP_LINGER_MS)
+                } else {
+                    hideFloatingPopupContent()
                 }
             } else if (key.type == KeyType.BACKSPACE && (wordDeleted || fastTicks > 0)) {
                 hideFloatingPopupContent()
@@ -2345,26 +2394,38 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val exact = findItemAt(x, y)
         if (exact != null || !heightMode.isFastNormalMode) return exact
 
-        val rowSlack = dp(8f)
-        var bestItem: KeyItem? = null
-        var bestDist = Float.MAX_VALUE
+        // Chế độ gõ nhanh (Laban / Pixel): bắt phím có tâm gần điểm chạm nhất trên toàn bàn phím
+        // (không bao giờ rơi vào khe trống giữa các hàng hoặc ngoài lề hàng 2 -> cảm giác gõ rất thân thiện và không mất chữ!).
+        var bestRow: List<KeyItem>? = null
+        var bestRowDistY = Float.MAX_VALUE
         for (r in layout.keyRows.indices) {
             val row = layout.keyRows[r]
             if (row.isEmpty()) continue
-            val rowTop = row[0].bounds.top - rowSlack
-            val rowBottom = row[0].bounds.bottom + rowSlack
-            if (y < rowTop || y > rowBottom) continue
-            for (c in row.indices) {
-                val item = row[c]
-                val dx = abs(x - item.bounds.centerX())
-                if (dx < bestDist) {
-                    bestDist = dx
-                    bestItem = item
-                }
+            val top = row[0].bounds.top
+            val bottom = row[0].bounds.bottom
+            val dy = when {
+                y < top -> top - y
+                y > bottom -> y - bottom
+                else -> 0f
             }
-            if (bestItem != null) return bestItem
+            if (dy < bestRowDistY) {
+                bestRowDistY = dy
+                bestRow = row
+            }
         }
-        return null
+        if (bestRow == null || bestRowDistY > dp(24f)) return null
+
+        var bestItem: KeyItem? = null
+        var bestDistX = Float.MAX_VALUE
+        for (c in bestRow.indices) {
+            val item = bestRow[c]
+            val dx = abs(x - item.bounds.centerX())
+            if (dx < bestDistX) {
+                bestDistX = dx
+                bestItem = item
+            }
+        }
+        return bestItem
     }
 
     private fun triggerFeedback() {
@@ -2376,7 +2437,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun triggerHaptic(isLight: Boolean) {
         if (!hapticEnabled) return
-        hapticHelper.vibrate(hapticStrengthPercent, isLight)
+        hapticHelper.vibrate(
+            strengthPercent = hapticStrengthPercent,
+            isLight = isLight,
+            crispFastMode = heightMode.isFastNormalMode
+        )
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
@@ -2401,6 +2466,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         clearPendingRunnables()
         mainHandler.removeCallbacks(popupLingerRunnable)
+        mainHandler.removeCallbacks(popupIdleDismissRunnable)
         dismissFloatingPopup()
         super.onDetachedFromWindow()
     }
@@ -2431,8 +2497,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
         private const val DOUBLE_SPACE_PERIOD_MS = 300L
         private const val FADE_SLOTS = 8
         private const val KEY_FADE_DURATION_MS = 65L
-        private const val POPUP_SCALE_DURATION_MS = 32L
-        private const val POPUP_LINGER_MS = 22L
+        private const val POPUP_SCALE_DURATION_MS = 26L
+        private const val POPUP_LINGER_MS = 18L
+        private const val POPUP_IDLE_DISMISS_MS = 450L
         private const val DWELL_TICK_INTERVAL_MS = 16L
     }
 }

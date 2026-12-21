@@ -55,6 +55,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     private var audioManager: AudioManager? = null
     private var currentEditorInfo: EditorInfo? = null
     private var isLandscapeMode: Boolean = false
+    private var lastCharCommittedWasWord: Boolean = false
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         syncConfigToViewAndEngine()
@@ -303,7 +304,11 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 candidatesEnd = candidatesEnd
             )
             if (newSelStart == newSelEnd && !telexEngine.hasComposing()) {
-                refreshAutoCapState()
+                // Tránh gọi Binder IPC getTextBeforeCursor() giữa lúc đang gõ nhanh các ký tự thường liên tiếp.
+                val likelyMidWord = lastCharCommittedWasWord && (newSelStart == oldSelStart + 1)
+                if (!likelyMidWord) {
+                    refreshAutoCapState()
+                }
             }
         }
     }
@@ -466,6 +471,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onCharKey(char: Char) {
+        lastCharCommittedWasWord = char.isLetterOrDigit()
         if (isLandscapeStagingActive()) {
             landscapeBuffer.inputChar(char)
             refreshLandscapePanelAndEnterLabel()
@@ -509,6 +515,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onBackspace() {
+        lastCharCommittedWasWord = false
         if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
             landscapeBuffer.backspace()
             refreshLandscapePanelAndEnterLabel()
@@ -539,6 +546,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onSpace() {
+        lastCharCommittedWasWord = false
         if (isLandscapeStagingActive()) {
             landscapeBuffer.inputChar(' ')
             refreshLandscapePanelAndEnterLabel()
