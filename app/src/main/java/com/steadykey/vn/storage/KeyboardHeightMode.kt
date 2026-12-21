@@ -13,11 +13,11 @@ enum class KeyboardHeightMode(val prefValue: String, val displayLabel: String) {
     /** Nửa bàn phím kiểu Swoosh: chỉ 5 phím/hàng (rộng gấp đôi), tự chuyển trái/phải. */
     HALF_QWERTY("half_qwerty", "Parkinson Nửa bàn phím (Half-QWERTY – siêu to)"),
 
-    /** Chiều cao gọn gàng và cách bấm nhanh giống Laban Key. */
-    STANDARD("standard", "Thông thường kiểu Laban (40dp – gõ nhanh)"),
+    /** Chiều cao gọn gàng và cách bấm nhanh (Slim key). */
+    STANDARD("standard", "Slim key (40dp – gõ nhanh)"),
 
-    /** Chế độ bàn phím Pixel (Gboard Material You) với thao tác gõ nhanh đầy đủ. */
-    PIXEL("pixel", "Bàn phím Pixel / Gboard (gõ nhanh)");
+    /** Chế độ bàn phím tiêu chuẩn (Normal key) với thao tác gõ nhanh đầy đủ. */
+    PIXEL("pixel", "Normal key (gõ nhanh)");
 
     /** True ở các chế độ gõ nhanh thông thường (không dùng hành vi Parkinson). */
     val isFastNormalMode: Boolean

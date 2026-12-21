@@ -615,13 +615,12 @@ object KeyboardLayoutSpec {
                 add(
                     KeyItem(
                         id = nextId++,
-                        code = "globe_comma",
+                        code = "comma",
                         label = ",",
                         output = ",",
-                        type = KeyType.GLOBE_COMMA,
+                        type = KeyType.CHARACTER,
                         weight = if (isSymbols) 0.9f else 0.95f,
-                        alternates = listOf("⌨", "🌐", "⚙"),
-                        contentDescription = "Dấu phẩy. Nhấn giữ để đổi bàn phím hoặc ngôn ngữ"
+                        contentDescription = "dấu phẩy"
                     )
                 )
                 if (isSymbols) {

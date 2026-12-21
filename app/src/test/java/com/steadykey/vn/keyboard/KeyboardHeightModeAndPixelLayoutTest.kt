@@ -236,7 +236,8 @@ class KeyboardHeightModeAndPixelLayoutTest {
             isStandardLabanMode = true
         )
         assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"), laban.keyRows[0].map { it.subLabel })
-        assertEquals(KeyType.GLOBE_COMMA, laban.keyRows[3][1].type)
+        assertEquals(KeyType.CHARACTER, laban.keyRows[3][1].type)
+        assertEquals(",", laban.keyRows[3][1].label)
         assertEquals("Vi", laban.keyRows[3][2].label)
         assertEquals("☺", laban.keyRows[3].last().subLabel)
 

@@ -898,10 +898,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
         cornerRadius: Float
     ) {
         val showPressed = isPressed && palette.pressHighlightEnabled
+        val isSlimUnified = heightMode == KeyboardHeightMode.STANDARD &&
+            (item.type == KeyType.BACKSPACE || item.type == KeyType.ENTER || item.type == KeyType.SHIFT)
 
         // Đế 3D mảnh phía dưới mặt phím (chỉ vẽ khi alpha > 0 để phím trong suốt sạch và thoáng).
         val lipColor = when {
             showPressed -> palette.keyPressedLip
+            isSlimUnified -> palette.keyLip
             item.type == KeyType.BACKSPACE -> palette.backspaceLip
             item.type == KeyType.ENTER -> palette.enterLip
             item.isActive -> palette.keyPressedLip
@@ -934,6 +937,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         // Mặt phím chính.
         val faceColor = when {
             showPressed -> palette.keyPressedBg
+            isSlimUnified -> palette.keyBg
             item.type == KeyType.BACKSPACE -> palette.backspaceBg
             item.type == KeyType.ENTER -> palette.enterBg
             item.isActive -> palette.actionKeyActiveBg
@@ -958,6 +962,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
         val borderColor = when {
             showPressed -> palette.keyPressedBorder
+            isSlimUnified -> palette.keyBorder
             item.type == KeyType.BACKSPACE -> palette.backspaceBorder
             else -> palette.keyBorder
         }
@@ -1181,8 +1186,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun resolveKeyTextColor(item: KeyItem, isPressed: Boolean): Int {
         val showPressed = isPressed && palette.pressHighlightEnabled
+        val isSlimUnified = heightMode == KeyboardHeightMode.STANDARD &&
+            (item.type == KeyType.BACKSPACE || item.type == KeyType.ENTER || item.type == KeyType.SHIFT)
         return when {
             showPressed -> palette.keyPressedText
+            isSlimUnified -> palette.keyText
             item.type == KeyType.BACKSPACE -> palette.backspaceText
             item.type == KeyType.ENTER -> palette.enterText
             item.isActive -> palette.actionKeyActiveText
