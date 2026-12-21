@@ -350,7 +350,10 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             pressHighlightEnabled = prefs.pressHighlightEnabled,
             pressHighlightColor = prefs.pressHighlightColor,
             hapticStrengthPercent = prefs.hapticStrengthPercent,
-            heightMode = prefs.keyboardHeightMode
+            heightMode = prefs.keyboardHeightMode,
+            parkinsonRegistrationMode = prefs.parkinsonRegistrationMode,
+            parkinsonDwellTimeMs = prefs.parkinsonDwellTimeMs,
+            parkinsonDebounceMs = prefs.parkinsonDebounceMs
         )
         landscapePanelView?.applyTheme(
             themeMode = prefs.themeMode,

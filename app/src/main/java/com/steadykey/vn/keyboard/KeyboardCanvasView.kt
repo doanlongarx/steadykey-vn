@@ -27,6 +27,10 @@ import com.steadykey.vn.storage.DeviceProtectedPrefs
 import com.steadykey.vn.storage.KeyboardHeightMode
 import com.steadykey.vn.storage.KeyboardThemeMode
 import com.steadykey.vn.storage.PressHighlightColor
+import com.steadykey.vn.touch.AntiTremorTouchProcessor
+import com.steadykey.vn.touch.TouchDecision
+import com.steadykey.vn.touch.TouchRegistrationMode
+import com.steadykey.vn.touch.TouchTarget
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -98,6 +102,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
     //   vuốt Space di chuyển con trỏ, phản hồi ngay lúc chạm xuống.
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var shiftChordPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private val antiTremorProcessor = AntiTremorTouchProcessor()
+    private var parkinsonDwellLocked: Boolean = false
+    private var parkinsonTouchDebounced: Boolean = false
     private var activeKey: KeyItem? = null
     private var downTouchX: Float = 0f
     private var downTouchY: Float = 0f
@@ -148,6 +155,26 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val targetResolver: (Float, Float) -> TouchTarget? = { x, y ->
+        findItemAt(x, y)?.toTouchTarget()
+    }
+    private val dwellTickRunnable = object : Runnable {
+        override fun run() {
+            if (heightMode.isFastNormalMode ||
+                antiTremorProcessor.mode != TouchRegistrationMode.DWELL ||
+                !antiTremorProcessor.hasActivePointer ||
+                parkinsonDwellLocked ||
+                parkinsonTouchDebounced
+            ) {
+                return
+            }
+            val decision = antiTremorProcessor.onTick(SystemClock.uptimeMillis(), targetResolver)
+            applyParkinsonDecision(decision)
+            if (!parkinsonDwellLocked && antiTremorProcessor.hasActivePointer) {
+                mainHandler.postDelayed(this, DWELL_TICK_INTERVAL_MS)
+            }
+        }
+    }
     private val altPopupRunnable = Runnable {
         val key = activeKey ?: return@Runnable
         if (key.type == KeyType.CHARACTER && key.alternates.isNotEmpty()) {
@@ -294,11 +321,17 @@ class KeyboardCanvasView @JvmOverloads constructor(
         pressHighlightEnabled: Boolean = true,
         pressHighlightColor: PressHighlightColor = PressHighlightColor.THEME_DEFAULT,
         hapticStrengthPercent: Int = DeviceProtectedPrefs.DEFAULT_HAPTIC_STRENGTH,
-        heightMode: KeyboardHeightMode = KeyboardHeightMode.LARGE
+        heightMode: KeyboardHeightMode = KeyboardHeightMode.LARGE,
+        parkinsonRegistrationMode: TouchRegistrationMode = TouchRegistrationMode.RELEASE_TO_REGISTER,
+        parkinsonDwellTimeMs: Int = AntiTremorTouchProcessor.DEFAULT_DWELL_MS,
+        parkinsonDebounceMs: Int = AntiTremorTouchProcessor.DEFAULT_DEBOUNCE_MS
     ) {
         val sizeChanged = this.vietnameseRowVisible != vietnameseRowVisible || this.heightMode != heightMode
         this.themeMode = themeMode
         this.heightMode = heightMode
+        this.antiTremorProcessor.mode = parkinsonRegistrationMode
+        this.antiTremorProcessor.dwellTimeMs = parkinsonDwellTimeMs
+        this.antiTremorProcessor.debounceMs = parkinsonDebounceMs
         this.keyTransparencyPercent = keyTransparencyPercent.coerceIn(0, 90)
         this.bgTransparencyPercent = bgTransparencyPercent.coerceIn(0, 100)
         this.pressHighlightEnabled = pressHighlightEnabled
@@ -1230,6 +1263,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!heightMode.isFastNormalMode) {
+            return handleParkinsonTouchEvent(event)
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
@@ -1522,9 +1558,224 @@ class KeyboardCanvasView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun handleParkinsonTouchEvent(event: MotionEvent): Boolean {
+        val timeMs = event.eventTime
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val pId = event.getPointerId(0)
+                clearPendingRunnables()
+                mainHandler.removeCallbacks(popupLingerRunnable)
+                lingeringKey = null
+                isShowingAlternates = false
+                selectedAlternateIndex = 0
+                backspaceWordDeletedOnHold = false
+                backspaceFastTickCount = 0
+                quickSettingsOpenedOnHold = false
+                isSpaceCursorDragging = false
+                feedbackGivenOnDown = false
+                downKeyAlreadyCommitted = false
+                parkinsonDwellLocked = false
+                parkinsonTouchDebounced = false
+                popupProgress = 0f
+
+                val x = event.getX(0)
+                val y = event.getY(0)
+                downTouchX = x
+                downTouchY = y
+                activePointerId = pId
+                val decision = antiTremorProcessor.onPointerDown(pId, x, y, timeMs, targetResolver)
+                applyParkinsonDecision(decision)
+                if (!parkinsonTouchDebounced &&
+                    antiTremorProcessor.mode == TouchRegistrationMode.DWELL &&
+                    activeKey?.toTouchTarget()?.supportsDwell == true
+                ) {
+                    mainHandler.postDelayed(dwellTickRunnable, DWELL_TICK_INTERVAL_MS)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Multi-touch / Palm rejection: bỏ qua mọi ngón tay thứ 2 hoặc lòng bàn tay.
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val pIdx = event.findPointerIndex(activePointerId)
+                if (pIdx < 0) return true
+                val x = event.getX(pIdx)
+                val y = event.getY(pIdx)
+                val current = activeKey
+                if (isShowingAlternates && current != null && current.alternates.isNotEmpty()) {
+                    val count = current.alternates.size
+                    val relative = ((x - popupRect.left) / popupRect.width().coerceAtLeast(1f) * count).toInt()
+                    val clamped = relative.coerceIn(0, count - 1)
+                    if (clamped != selectedAlternateIndex) {
+                        selectedAlternateIndex = clamped
+                        triggerHaptic(isLight = true)
+                        syncPopupOverlay()
+                        invalidate()
+                    }
+                    return true
+                }
+                val decision = antiTremorProcessor.onPointerMove(activePointerId, x, y, timeMs, targetResolver)
+                applyParkinsonDecision(decision)
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (liftedId != activePointerId) return true
+                val pIdx = event.actionIndex
+                val x = event.getX(pIdx)
+                val y = event.getY(pIdx)
+
+                clearPendingRunnables()
+                val key = activeKey
+                val showingAlts = isShowingAlternates
+                val altIndex = selectedAlternateIndex
+                val wordDeleted = backspaceWordDeletedOnHold
+                val openedSettings = quickSettingsOpenedOnHold
+                val wasLocked = parkinsonDwellLocked
+
+                if (key != null && (openedSettings || (key.type == KeyType.BACKSPACE && wordDeleted))) {
+                    antiTremorProcessor.onCancel(timeMs)
+                    resetParkinsonGestureFields()
+                    hideFloatingPopupContent()
+                    invalidate()
+                    return true
+                }
+
+                if (key != null && showingAlts && key.alternates.isNotEmpty()) {
+                    antiTremorProcessor.onCancel(timeMs)
+                    resetParkinsonGestureFields()
+                    hideFloatingPopupContent()
+                    val chosen = key.alternates[altIndex.coerceIn(0, key.alternates.lastIndex)]
+                    triggerFeedback()
+                    if (chosen.length == 1) {
+                        actionListener?.onCharKey(chosen[0])
+                        lastKeyWasWordChar = chosen[0].isLetterOrDigit()
+                    } else {
+                        actionListener?.onDirectText(chosen)
+                        lastKeyWasWordChar = false
+                    }
+                    consumeSingleShiftIfNeeded()
+                    if (!heightMode.isPixelMode) hideQuickSettings()
+                    invalidate()
+                    return true
+                }
+
+                val decision = antiTremorProcessor.onPointerUp(liftedId, x, y, timeMs, targetResolver)
+                resetParkinsonGestureFields()
+                if (wasLocked) {
+                    hideFloatingPopupContent()
+                    invalidate()
+                } else {
+                    applyParkinsonDecision(decision)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                clearPendingRunnables()
+                antiTremorProcessor.onCancel(timeMs)
+                resetParkinsonGestureFields()
+                hideFloatingPopupContent()
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun applyParkinsonDecision(decision: TouchDecision) {
+        when (decision) {
+            TouchDecision.Ignored -> return
+            is TouchDecision.Debounced -> {
+                parkinsonTouchDebounced = true
+                activeKey = null
+                popupProgress = 0f
+                hideFloatingPopupContent()
+                invalidate()
+            }
+            is TouchDecision.Active -> {
+                if (parkinsonDwellLocked) return
+                val resolved = decision.target?.let { findKeyById(it.id) }
+                if (resolved?.id != activeKey?.id) {
+                    mainHandler.removeCallbacks(altPopupRunnable)
+                    mainHandler.removeCallbacks(backspaceRepeatRunnable)
+                    mainHandler.removeCallbacks(quickSettingsLongPressRunnable)
+                    activeKey = resolved
+                    if (resolved != null) {
+                        scheduleLongPressFor(resolved)
+                    }
+                }
+                popupProgress = decision.dwellProgress
+                syncPopupOverlay()
+                invalidate()
+            }
+            is TouchDecision.DwellLocked -> {
+                parkinsonDwellLocked = true
+                mainHandler.removeCallbacks(dwellTickRunnable)
+                val lockedKey = findKeyById(decision.target.id)
+                if (lockedKey != null) {
+                    activeKey = lockedKey
+                    popupProgress = 1f
+                    if (lockedKey.type != KeyType.BACKSPACE) {
+                        mainHandler.removeCallbacks(altPopupRunnable)
+                        mainHandler.removeCallbacks(quickSettingsLongPressRunnable)
+                    }
+                    activateKey(lockedKey, fromAccessibility = false, playFeedback = true)
+                }
+                syncPopupOverlay()
+                invalidate()
+            }
+            is TouchDecision.Commit -> {
+                val winner = findKeyById(decision.target.id)
+                if (winner != null) {
+                    activateKey(winner, fromAccessibility = false, playFeedback = true)
+                }
+                hideFloatingPopupContent()
+                invalidate()
+            }
+            TouchDecision.Cancelled, TouchDecision.ReleasedWithoutCommit -> {
+                hideFloatingPopupContent()
+                invalidate()
+            }
+        }
+    }
+
+    private fun resetParkinsonGestureFields() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        activeKey = null
+        isShowingAlternates = false
+        popupProgress = 0f
+        backspaceWordDeletedOnHold = false
+        backspaceFastTickCount = 0
+        quickSettingsOpenedOnHold = false
+        isSpaceCursorDragging = false
+        feedbackGivenOnDown = false
+        downKeyAlreadyCommitted = false
+        parkinsonDwellLocked = false
+        parkinsonTouchDebounced = false
+    }
+
+    private fun KeyItem.toTouchTarget(): TouchTarget {
+        val supportsDwell = type != KeyType.MODE_SYMBOLS && type != KeyType.MODE_LETTERS
+        return TouchTarget(id = id, code = code, supportsDwell = supportsDwell)
+    }
+
+    private fun findKeyById(id: Int): KeyItem? {
+        val items = layout.allItems
+        for (i in items.indices) {
+            if (items[i].id == id) return items[i]
+        }
+        return null
+    }
+
     private fun cancelActiveTouch() {
         clearPendingRunnables()
         mainHandler.removeCallbacks(popupLingerRunnable)
+        antiTremorProcessor.onCancel(SystemClock.uptimeMillis())
         lingeringKey = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         shiftChordPointerId = MotionEvent.INVALID_POINTER_ID
@@ -1537,14 +1788,17 @@ class KeyboardCanvasView @JvmOverloads constructor(
         isSpaceCursorDragging = false
         feedbackGivenOnDown = false
         downKeyAlreadyCommitted = false
+        parkinsonDwellLocked = false
+        parkinsonTouchDebounced = false
         hideFloatingPopupContent()
         invalidate()
     }
 
     private fun scheduleLongPressFor(hit: KeyItem) {
         val fast = heightMode.isFastNormalMode
+        val isDwellMode = !fast && antiTremorProcessor.mode == TouchRegistrationMode.DWELL
         when {
-            hit.type == KeyType.CHARACTER && hit.alternates.isNotEmpty() -> {
+            !isDwellMode && hit.type == KeyType.CHARACTER && hit.alternates.isNotEmpty() -> {
                 mainHandler.postDelayed(
                     altPopupRunnable,
                     if (fast) FAST_LONG_PRESS_ALT_MS else LONG_PRESS_ALT_MS
@@ -1567,6 +1821,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun clearPendingRunnables() {
+        mainHandler.removeCallbacks(dwellTickRunnable)
         mainHandler.removeCallbacks(altPopupRunnable)
         mainHandler.removeCallbacks(backspaceRepeatRunnable)
         mainHandler.removeCallbacks(quickSettingsLongPressRunnable)
@@ -1808,5 +2063,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
         private const val KEY_FADE_DURATION_MS = 65L
         private const val POPUP_SCALE_DURATION_MS = 32L
         private const val POPUP_LINGER_MS = 22L
+        private const val DWELL_TICK_INTERVAL_MS = 16L
     }
 }

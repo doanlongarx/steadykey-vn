@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
 import com.steadykey.vn.telex.TelexToneStyle
+import com.steadykey.vn.touch.AntiTremorTouchProcessor
+import com.steadykey.vn.touch.TouchRegistrationMode
 
 /**
  * Lưu trữ cấu hình thiết yếu trong Device Protected Storage để bàn phím hoạt động
@@ -134,6 +136,46 @@ class DeviceProtectedPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_CAPITALIZE_ENABLED, value).apply()
         }
 
+    var parkinsonRegistrationMode: TouchRegistrationMode
+        get() = TouchRegistrationMode.fromPrefValue(
+            prefs.getString(KEY_PARKINSON_REG_MODE, TouchRegistrationMode.RELEASE_TO_REGISTER.prefValue)
+        )
+        set(value) {
+            prefs.edit().putString(KEY_PARKINSON_REG_MODE, value.prefValue).apply()
+        }
+
+    var parkinsonDwellTimeMs: Int
+        get() = prefs.getInt(KEY_PARKINSON_DWELL_MS, AntiTremorTouchProcessor.DEFAULT_DWELL_MS)
+            .coerceIn(AntiTremorTouchProcessor.MIN_DWELL_MS, AntiTremorTouchProcessor.MAX_DWELL_MS)
+        set(value) {
+            val snapped = snapStep(
+                value,
+                AntiTremorTouchProcessor.MIN_DWELL_MS,
+                AntiTremorTouchProcessor.MAX_DWELL_MS,
+                AntiTremorTouchProcessor.DWELL_STEP_MS
+            )
+            prefs.edit().putInt(KEY_PARKINSON_DWELL_MS, snapped).apply()
+        }
+
+    var parkinsonDebounceMs: Int
+        get() = prefs.getInt(KEY_PARKINSON_DEBOUNCE_MS, AntiTremorTouchProcessor.DEFAULT_DEBOUNCE_MS)
+            .coerceIn(AntiTremorTouchProcessor.MIN_DEBOUNCE_MS, AntiTremorTouchProcessor.MAX_DEBOUNCE_MS)
+        set(value) {
+            val snapped = snapStep(
+                value,
+                AntiTremorTouchProcessor.MIN_DEBOUNCE_MS,
+                AntiTremorTouchProcessor.MAX_DEBOUNCE_MS,
+                AntiTremorTouchProcessor.DEBOUNCE_STEP_MS
+            )
+            prefs.edit().putInt(KEY_PARKINSON_DEBOUNCE_MS, snapped).apply()
+        }
+
+    private fun snapStep(value: Int, min: Int, max: Int, step: Int): Int {
+        val clamped = value.coerceIn(min, max)
+        val steps = Math.round((clamped - min).toFloat() / step.toFloat())
+        return (min + steps * step).coerceIn(min, max)
+    }
+
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, "").orEmpty()
         if (raw.isEmpty()) return emptyList()
@@ -203,6 +245,9 @@ class DeviceProtectedPrefs(context: Context) {
         const val KEY_TELEX_ENABLED = "telex_enabled"
         const val KEY_VIET_ROW_VISIBLE = "viet_row_visible"
         const val KEY_AUTO_CAPITALIZE_ENABLED = "auto_capitalize_enabled"
+        const val KEY_PARKINSON_REG_MODE = "parkinson_registration_mode"
+        const val KEY_PARKINSON_DWELL_MS = "parkinson_dwell_time_ms"
+        const val KEY_PARKINSON_DEBOUNCE_MS = "parkinson_debounce_ms"
         const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val RECENT_SEPARATOR = "\u001F"
         private const val MAX_RECENT_EMOJIS = 28

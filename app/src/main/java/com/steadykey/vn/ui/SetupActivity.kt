@@ -39,6 +39,8 @@ import com.steadykey.vn.storage.KeyboardHeightMode
 import com.steadykey.vn.storage.KeyboardThemeMode
 import com.steadykey.vn.storage.PressHighlightColor
 import com.steadykey.vn.telex.TelexToneStyle
+import com.steadykey.vn.touch.AntiTremorTouchProcessor
+import com.steadykey.vn.touch.TouchRegistrationMode
 import com.steadykey.vn.updater.GitHubAppUpdater
 import com.steadykey.vn.updater.ReleaseInfo
 import com.steadykey.vn.updater.UpdateCheckResult
@@ -73,6 +75,10 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var tileTheme: QuickTileViews
     private lateinit var tilePressColor: QuickTileViews
     private lateinit var tileAutoCap: QuickTileViews
+    private lateinit var tileParkinsonRegMode: QuickTileViews
+    private lateinit var dwellSlider: PillSliderView
+    private lateinit var debounceSlider: PillSliderView
+    private lateinit var parkinsonDwellHint: TextView
 
     private lateinit var btnTogglePressHighlight: TextView
     private lateinit var btnToggleBlur: TextView
@@ -392,6 +398,78 @@ class SetupActivity : AppCompatActivity() {
         container.addView(tileAutoCap.root)
         container.addView(space(12))
 
+        // 4b. Nhóm tùy chỉnh chống run (chỉ áp dụng riêng cho chế độ Parkinson).
+        val parkinsonCard = createGlassCard(26f, padV = 14)
+        parkinsonCard.addView(TextView(this).apply {
+            text = "Chống run (riêng chế độ Parkinson)"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
+        parkinsonCard.addView(TextView(this).apply {
+            text = "Không ảnh hưởng tới chế độ Thông thường & Pixel."
+            setTextColor(Color.argb(180, 226, 232, 240))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(4), 0, dp(4), dp(10))
+        })
+        tileParkinsonRegMode = createQuickTile("◎", "Cách nhận phím Parkinson", "") {
+            prefs.parkinsonRegistrationMode =
+                if (prefs.parkinsonRegistrationMode == TouchRegistrationMode.RELEASE_TO_REGISTER) {
+                    TouchRegistrationMode.DWELL
+                } else {
+                    TouchRegistrationMode.RELEASE_TO_REGISTER
+                }
+            refreshAllTiles()
+        }
+        parkinsonCard.addView(tileParkinsonRegMode.root)
+        parkinsonCard.addView(space(10))
+
+        debounceSlider = PillSliderView(
+            context = this,
+            title = "Chống lặp nảy (Debounce)",
+            minValue = AntiTremorTouchProcessor.MIN_DEBOUNCE_MS,
+            maxValue = AntiTremorTouchProcessor.MAX_DEBOUNCE_MS,
+            initialValue = prefs.parkinsonDebounceMs,
+            valueFormatter = { v -> "${v}ms" }
+        ).apply {
+            onValueChanged = { value, fromUser ->
+                if (fromUser) prefs.parkinsonDebounceMs = value
+            }
+        }
+        parkinsonCard.addView(
+            debounceSlider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+        )
+        parkinsonCard.addView(space(10))
+
+        dwellSlider = PillSliderView(
+            context = this,
+            title = "Thời gian giữ phím (Dwell)",
+            minValue = AntiTremorTouchProcessor.MIN_DWELL_MS,
+            maxValue = AntiTremorTouchProcessor.MAX_DWELL_MS,
+            initialValue = prefs.parkinsonDwellTimeMs,
+            valueFormatter = { v -> "${v}ms" }
+        ).apply {
+            onValueChanged = { value, fromUser ->
+                if (fromUser) prefs.parkinsonDwellTimeMs = value
+            }
+        }
+        parkinsonCard.addView(
+            dwellSlider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+        )
+
+        parkinsonDwellHint = TextView(this).apply {
+            text = "Chế độ Dwell dùng vòng tròn tiến trình trong popup phóng to và khóa phím sau khi xuất. Nên bật hàng phím phụ Đ/Â để gõ trực tiếp đ â ê ô ă ơ ư."
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(6), dp(10), dp(6), 0)
+        }
+        parkinsonCard.addView(parkinsonDwellHint)
+        container.addView(parkinsonCard)
+        container.addView(space(12))
+
         // 5. Vùng gõ thử kính mờ.
         val testCard = createGlassCard(24f, padV = 12)
         val testHeader = LinearLayout(this).apply {
@@ -512,6 +590,18 @@ class SetupActivity : AppCompatActivity() {
             active = prefs.autoCapitalizeEnabled,
             subtitle = if (prefs.autoCapitalizeEnabled) "Đầu câu, đầu dòng, sau dấu . ? ! (tắt trên URL/email/mật khẩu)" else "Đã tắt"
         )
+        val isDwell = prefs.parkinsonRegistrationMode == TouchRegistrationMode.DWELL
+        updateTile(
+            tileParkinsonRegMode,
+            active = isDwell,
+            subtitle = if (isDwell) {
+                "Giữ phím (Dwell ${prefs.parkinsonDwellTimeMs}ms) • Lock-on-Press"
+            } else {
+                "Nhấc tay (mặc định) • Centroid Averaging"
+            }
+        )
+        dwellSlider.isEnabled = isDwell
+        parkinsonDwellHint.visibility = if (isDwell) View.VISIBLE else View.GONE
         val badgeColor = prefs.pressHighlightColor.bgColorOrNull()
         if (prefs.pressHighlightEnabled && badgeColor != null) {
             tilePressColor.badge.background = GradientDrawable().apply {
