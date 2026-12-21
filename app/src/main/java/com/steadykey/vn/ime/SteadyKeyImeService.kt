@@ -186,19 +186,9 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        if (isTransparentOverlayActive()) {
-            val decor = window?.window?.decorView
-            val decorW = decor?.width ?: 0
-            val decorH = decor?.height ?: 0
-            if (decorW > 0 && decorH > 0) {
-                val keyboardTop = outInsets.visibleTopInsets.coerceIn(0, decorH)
-                // Không thu nhỏ app adjustResize để nội dung app hiện xuyên (hoặc mờ Blur) ngay phía sau bàn phím.
-                outInsets.contentTopInsets = decorH
-                outInsets.visibleTopInsets = decorH
-                outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-                outInsets.touchableRegion.set(0, keyboardTop, decorW, decorH)
-            }
-        }
+        // Luôn báo đúng chiều cao thực của bàn phím (contentTopInsets / visibleTopInsets)
+        // để Zalo, Messenger, SMS, trình duyệt... đẩy khung chat lên trên bàn phím như bàn phím chuẩn.
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
     }
 
     private fun isTransparentOverlayActive(): Boolean {
