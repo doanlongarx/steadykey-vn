@@ -224,22 +224,31 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     private fun isTopBarOrSearchEditor(info: EditorInfo?): Boolean {
         if (info == null) return false
-        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
-        if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_GO) {
-            return true
-        }
         val inputType = info.inputType
         val typeClass = inputType and InputType.TYPE_MASK_CLASS
         val variation = inputType and InputType.TYPE_MASK_VARIATION
+
+        // Mọi ô nhập bên trong trang web (Facebook chat/comment trên Cốc Cốc, Chrome, WebView...)
+        // hoặc ô nhiều dòng đều PHẢI đẩy khung nhập lên để không bị bàn phím che.
         if (typeClass == InputType.TYPE_CLASS_TEXT) {
+            if (variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            ) {
+                return false
+            }
+            val isMultiLine = (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0 ||
+                (inputType and InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE) != 0
+            if (isMultiLine) return false
             if (variation == InputType.TYPE_TEXT_VARIATION_URI ||
-                variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT ||
                 variation == InputType.TYPE_TEXT_VARIATION_FILTER
             ) {
                 return true
             }
         }
-        return false
+
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        return action == EditorInfo.IME_ACTION_SEARCH
     }
 
     private fun isTransparentOverlayActive(): Boolean {
