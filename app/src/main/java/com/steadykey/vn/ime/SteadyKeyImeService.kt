@@ -62,6 +62,13 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         syncConfigToViewAndEngine()
     }
 
+    private val blurResyncImmediateRunnable = Runnable {
+        resyncBackgroundBlurNow()
+    }
+    private val blurResyncPostAnimRunnable = Runnable {
+        resyncBackgroundBlurNow()
+    }
+
     override fun onCreate() {
         setTheme(R.style.Theme_SteadyKeyVN_Ime)
         super.onCreate()
@@ -84,6 +91,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onDestroy() {
+        cancelPendingBlurResync()
         prefs.unregisterListener(prefsListener)
         super.onDestroy()
     }
@@ -187,7 +195,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onWindowShown() {
         super.onWindowShown()
-        applyTransparentWindowStyle()
+        applyTransparentWindowStyle(forceResyncBlur = true)
     }
 
     override fun onConfigureWindow(win: android.view.Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
@@ -256,7 +264,49 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             (prefs.bgTransparencyPercent > 0 || prefs.keyTransparencyPercent > 0 || prefs.bgBlurEnabled)
     }
 
-    private fun applyTransparentWindowStyle(targetWindow: android.view.Window? = window?.window) {
+    private fun computeDesiredBlurRadiusPx(): Int {
+        if (!::prefs.isInitialized || !prefs.bgBlurEnabled) return 0
+        val radiusDp = 4f + (prefs.bgBlurPercent / 100f) * 32f
+        return (radiusDp * resources.displayMetrics.density).toInt().coerceIn(12, 120)
+    }
+
+    private fun cancelPendingBlurResync() {
+        val decor = window?.window?.peekDecorView() ?: return
+        decor.removeCallbacks(blurResyncImmediateRunnable)
+        decor.removeCallbacks(blurResyncPostAnimRunnable)
+    }
+
+    /**
+     * Ép DecorView ghi lại BackgroundBlurDrawable lên Surface mới tạo của InputMethod trên Android 12+.
+     * Dùng bước nhích (blurRadius - 1 -> blurRadius) để vượt qua check `if (mBackgroundBlurRadius == r) return`
+     * của AOSP mà KHÔNG bao giờ chớp về 0 (trong suốt).
+     */
+    private fun resyncBackgroundBlurNow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val win = window?.window ?: return
+        val decor = win.peekDecorView() ?: return
+        val blurRadiusPx = computeDesiredBlurRadiusPx()
+        if (blurRadiusPx > 0) {
+            if (decor.background == null) {
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            }
+            val nudge = (blurRadiusPx - 1).coerceAtLeast(1)
+            runCatching {
+                win.setBackgroundBlurRadius(nudge)
+                win.setBackgroundBlurRadius(blurRadiusPx)
+            }
+        } else {
+            runCatching { win.setBackgroundBlurRadius(0) }
+        }
+        decor.invalidate()
+        rootInputView?.invalidate()
+        keyboardView?.invalidate()
+    }
+
+    private fun applyTransparentWindowStyle(
+        targetWindow: android.view.Window? = window?.window,
+        forceResyncBlur: Boolean = false
+    ) {
         val win = targetWindow ?: return
         win.setFormat(PixelFormat.TRANSLUCENT)
         win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -276,12 +326,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         // Android 12+ (API 31+): Chỉ dùng setBackgroundBlurRadius() để SurfaceFlinger CHỈ làm mờ
         // đúng vùng nền bàn phím (BackgroundBlurDrawable của decorView), giữ màn hình phía trên sắc nét 100%.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val blurRadiusPx = if (::prefs.isInitialized && prefs.bgBlurEnabled) {
-                val radiusDp = 4f + (prefs.bgBlurPercent / 100f) * 32f
-                (radiusDp * resources.displayMetrics.density).toInt().coerceIn(12, 120)
-            } else {
-                0
-            }
+            val blurRadiusPx = computeDesiredBlurRadiusPx()
             val lp = win.attributes
             if (lp != null && lp.blurBehindRadius != 0) {
                 lp.blurBehindRadius = 0
@@ -292,10 +337,22 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 if (decor.background == null) {
                     win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 }
-                runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
-                // Gọi lại sau khi ViewRootImpl attach hoàn toàn để BackgroundBlurDrawable luôn kích hoạt.
-                decor.post {
+                if (forceResyncBlur && blurRadiusPx > 0) {
+                    val nudge = (blurRadiusPx - 1).coerceAtLeast(1)
+                    runCatching {
+                        win.setBackgroundBlurRadius(nudge)
+                        win.setBackgroundBlurRadius(blurRadiusPx)
+                    }
+                    decor.invalidate()
+                    keyboardView?.invalidate()
+                    decor.removeCallbacks(blurResyncImmediateRunnable)
+                    decor.removeCallbacks(blurResyncPostAnimRunnable)
+                    decor.post(blurResyncImmediateRunnable)
+                    // Đồng bộ thêm 1 nhịp sau hiệu ứng trượt lên (insets_animation) để SurfaceFlinger luôn giữ blur.
+                    decor.postDelayed(blurResyncPostAnimRunnable, 140L)
+                } else {
                     runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+                    decor.invalidate()
                 }
             }
         } else {
@@ -345,6 +402,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             view.setKeyboardMode(KeyboardMode.LETTERS)
         }
         syncConfigToViewAndEngine()
+        applyTransparentWindowStyle(forceResyncBlur = true)
         refreshAutoCapState()
     }
 
@@ -397,6 +455,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onWindowHidden() {
+        cancelPendingBlurResync()
         keyboardView?.dismissPopup()
         super.onWindowHidden()
     }
