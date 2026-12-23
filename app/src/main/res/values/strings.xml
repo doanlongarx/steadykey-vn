@@ -56,4 +56,9 @@
     <string name="landscape_panel_clear">Xóa</string>
     <string name="landscape_panel_clear_desc">Xóa toàn bộ nội dung đang gõ</string>
     <string name="landscape_enter_commit">Nhập ↵</string>
+
+    <string name="airplane_accessibility_label">SteadyKey VN – Hẹn giờ Chế độ máy bay</string>
+    <string name="airplane_accessibility_desc">Chỉ dùng để tự động bấm công tắc Bật/Tắt Chế độ máy bay đúng giờ bạn đã hẹn trong cài đặt SteadyKey VN. Không thu thập hay gửi dữ liệu gõ phím.</string>
+    <string name="airplane_notif_channel_name">Hẹn giờ Chế độ máy bay</string>
+    <string name="airplane_notif_channel_desc">Thông báo nhắc 1 chạm khi đến giờ bật/tắt Chế độ máy bay mà màn hình đang khóa hoặc chưa bật Trợ năng.</string>
 </resources>

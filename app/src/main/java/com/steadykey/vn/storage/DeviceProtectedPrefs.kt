@@ -3,6 +3,7 @@ package com.steadykey.vn.storage
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
+import com.steadykey.vn.airplane.AirplaneScheduleCalculator
 import com.steadykey.vn.telex.TelexToneStyle
 import com.steadykey.vn.touch.AntiTremorTouchProcessor
 import com.steadykey.vn.touch.TouchRegistrationMode
@@ -240,6 +241,49 @@ class DeviceProtectedPrefs(context: Context) {
             prefs.edit().putInt(KEY_PARKINSON_BS_REPEAT_INTERVAL_MS, snapped).apply()
         }
 
+    var airplaneScheduleEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AIRPLANE_SCHEDULE_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AIRPLANE_SCHEDULE_ENABLED, value).apply()
+        }
+
+    var airplaneOnHour: Int
+        get() = prefs.getInt(KEY_AIRPLANE_ON_HOUR, DEFAULT_AIRPLANE_ON_HOUR).coerceIn(0, 23)
+        set(value) {
+            prefs.edit().putInt(KEY_AIRPLANE_ON_HOUR, value.coerceIn(0, 23)).apply()
+        }
+
+    var airplaneOnMinute: Int
+        get() = prefs.getInt(KEY_AIRPLANE_ON_MINUTE, DEFAULT_AIRPLANE_ON_MINUTE).coerceIn(0, 59)
+        set(value) {
+            prefs.edit().putInt(KEY_AIRPLANE_ON_MINUTE, value.coerceIn(0, 59)).apply()
+        }
+
+    var airplaneOffHour: Int
+        get() = prefs.getInt(KEY_AIRPLANE_OFF_HOUR, DEFAULT_AIRPLANE_OFF_HOUR).coerceIn(0, 23)
+        set(value) {
+            prefs.edit().putInt(KEY_AIRPLANE_OFF_HOUR, value.coerceIn(0, 23)).apply()
+        }
+
+    var airplaneOffMinute: Int
+        get() = prefs.getInt(KEY_AIRPLANE_OFF_MINUTE, DEFAULT_AIRPLANE_OFF_MINUTE).coerceIn(0, 59)
+        set(value) {
+            prefs.edit().putInt(KEY_AIRPLANE_OFF_MINUTE, value.coerceIn(0, 59)).apply()
+        }
+
+    var airplaneDaysMask: Int
+        get() = prefs.getInt(KEY_AIRPLANE_DAYS_MASK, AirplaneScheduleCalculator.ALL_DAYS_MASK) and
+            AirplaneScheduleCalculator.ALL_DAYS_MASK
+        set(value) {
+            prefs.edit().putInt(KEY_AIRPLANE_DAYS_MASK, value and AirplaneScheduleCalculator.ALL_DAYS_MASK).apply()
+        }
+
+    var airplaneLastStatus: String
+        get() = prefs.getString(KEY_AIRPLANE_LAST_STATUS, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_AIRPLANE_LAST_STATUS, value).apply()
+        }
+
     private fun snapStep(value: Int, min: Int, max: Int, step: Int): Int {
         val clamped = value.coerceIn(min, max)
         val steps = Math.round((clamped - min).toFloat() / step.toFloat())
@@ -335,6 +379,19 @@ class DeviceProtectedPrefs(context: Context) {
         const val MAX_PARKINSON_BS_REPEAT_INTERVAL_MS = 1000
         const val STEP_PARKINSON_BS_REPEAT_INTERVAL_MS = 20
         const val DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS = 360
+
+        const val KEY_AIRPLANE_SCHEDULE_ENABLED = "airplane_schedule_enabled"
+        const val KEY_AIRPLANE_ON_HOUR = "airplane_on_hour"
+        const val KEY_AIRPLANE_ON_MINUTE = "airplane_on_minute"
+        const val KEY_AIRPLANE_OFF_HOUR = "airplane_off_hour"
+        const val KEY_AIRPLANE_OFF_MINUTE = "airplane_off_minute"
+        const val KEY_AIRPLANE_DAYS_MASK = "airplane_days_mask"
+        const val KEY_AIRPLANE_LAST_STATUS = "airplane_last_status"
+
+        const val DEFAULT_AIRPLANE_ON_HOUR = 23
+        const val DEFAULT_AIRPLANE_ON_MINUTE = 0
+        const val DEFAULT_AIRPLANE_OFF_HOUR = 6
+        const val DEFAULT_AIRPLANE_OFF_MINUTE = 30
         const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val RECENT_SEPARATOR = "\u001F"
         private const val MAX_RECENT_EMOJIS = 28

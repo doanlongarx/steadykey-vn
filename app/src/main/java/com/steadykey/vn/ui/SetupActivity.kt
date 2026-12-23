@@ -1,6 +1,8 @@
 package com.steadykey.vn.ui
 
+import android.Manifest
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -12,6 +14,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -29,10 +32,13 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.steadykey.vn.BuildConfig
 import com.steadykey.vn.R
+import com.steadykey.vn.airplane.AirplaneModeScheduler
+import com.steadykey.vn.airplane.AirplaneScheduleCalculator
 import com.steadykey.vn.keyboard.HapticFeedbackHelper
 import com.steadykey.vn.storage.DeviceProtectedPrefs
 import com.steadykey.vn.storage.GlassOverlayMode
@@ -87,6 +93,16 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var bsHoldDelaySlider: PillSliderView
     private lateinit var bsRepeatSpeedSlider: PillSliderView
     private lateinit var parkinsonDwellHint: TextView
+
+    private lateinit var tileAirplaneEnable: QuickTileViews
+    private lateinit var tileAirplaneAccessibility: QuickTileViews
+    private lateinit var tileAirplaneOnTime: QuickTileViews
+    private lateinit var tileAirplaneOffTime: QuickTileViews
+    private val airplaneDayChips = mutableListOf<TextView>()
+    private lateinit var airplaneSummaryText: TextView
+    private lateinit var btnAirplaneTestNow: TextView
+    private lateinit var btnAirplaneExactAlarm: TextView
+    private lateinit var btnAirplaneNotifPerm: TextView
 
     private lateinit var btnTogglePressHighlight: TextView
     private lateinit var btnToggleBlur: TextView
@@ -553,6 +569,159 @@ class SetupActivity : AppCompatActivity() {
         container.addView(parkinsonCard)
         container.addView(space(12))
 
+        // 4c. Hẹn giờ tự động bật / tắt Chế độ máy bay (Trợ năng tự bấm + thông báo dự phòng khi khóa máy).
+        val airplaneCard = createGlassCard(26f, padV = 14)
+        airplaneCard.addView(TextView(this).apply {
+            text = "Hẹn giờ Chế độ máy bay"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
+        airplaneSummaryText = TextView(this).apply {
+            setTextColor(Color.argb(195, 226, 232, 240))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), 0, dp(4), dp(10))
+        }
+        airplaneCard.addView(airplaneSummaryText)
+
+        tileAirplaneEnable = createQuickTile("✈", "Bật hẹn giờ", "") {
+            val next = !prefs.airplaneScheduleEnabled
+            if (next && prefs.airplaneDaysMask == 0) {
+                prefs.airplaneDaysMask = AirplaneScheduleCalculator.ALL_DAYS_MASK
+            }
+            prefs.airplaneScheduleEnabled = next
+            AirplaneModeScheduler.scheduleAlarms(this)
+            if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !AirplaneModeScheduler.hasNotificationPermission(this)
+            ) {
+                requestNotificationPermission()
+            }
+            refreshAllTiles()
+        }
+        tileAirplaneAccessibility = createQuickTile("♿", "Quyền Trợ năng", "") {
+            showAccessibilityGuideDialog()
+        }
+        airplaneCard.addView(createTwoColumnRow(tileAirplaneEnable.root, tileAirplaneAccessibility.root))
+        airplaneCard.addView(space(10))
+
+        tileAirplaneOnTime = createQuickTile("🌙", "Giờ tự BẬT", "") {
+            TimePickerDialog(
+                this,
+                android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                { _, hour, minute ->
+                    prefs.airplaneOnHour = hour
+                    prefs.airplaneOnMinute = minute
+                    AirplaneModeScheduler.scheduleAlarms(this)
+                    refreshAllTiles()
+                },
+                prefs.airplaneOnHour,
+                prefs.airplaneOnMinute,
+                true
+            ).show()
+        }
+        tileAirplaneOffTime = createQuickTile("☀", "Giờ tự TẮT", "") {
+            TimePickerDialog(
+                this,
+                android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                { _, hour, minute ->
+                    prefs.airplaneOffHour = hour
+                    prefs.airplaneOffMinute = minute
+                    AirplaneModeScheduler.scheduleAlarms(this)
+                    refreshAllTiles()
+                },
+                prefs.airplaneOffHour,
+                prefs.airplaneOffMinute,
+                true
+            ).show()
+        }
+        airplaneCard.addView(createTwoColumnRow(tileAirplaneOnTime.root, tileAirplaneOffTime.root))
+        airplaneCard.addView(space(10))
+
+        // Dải chọn các ngày lặp trong tuần (T2..CN).
+        val daysRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        airplaneDayChips.clear()
+        for (i in AirplaneScheduleCalculator.ORDERED_DAY_BITS.indices) {
+            val bit = AirplaneScheduleCalculator.ORDERED_DAY_BITS[i]
+            val label = AirplaneScheduleCalculator.ORDERED_DAY_LABELS[i]
+            val chip = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                typeface = Typeface.DEFAULT_BOLD
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    if (i > 0) marginStart = dp(4)
+                }
+                setOnClickListener {
+                    val updated = prefs.airplaneDaysMask xor bit
+                    // Luôn giữ tối thiểu 1 ngày nếu lịch đang bật.
+                    if (updated != 0 || !prefs.airplaneScheduleEnabled) {
+                        prefs.airplaneDaysMask = updated
+                        AirplaneModeScheduler.scheduleAlarms(this@SetupActivity)
+                        refreshAllTiles()
+                    }
+                }
+            }
+            airplaneDayChips.add(chip)
+            daysRow.addView(chip)
+        }
+        airplaneCard.addView(daysRow)
+        airplaneCard.addView(space(10))
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btnAirplaneTestNow = createPillActionButton("Thử bật/tắt ngay") {
+            val targetOn = !AirplaneModeScheduler.isAirplaneModeOn(this)
+            if (!AirplaneModeScheduler.isAccessibilityServiceEnabled(this)) {
+                showAccessibilityGuideDialog()
+            } else {
+                AirplaneModeScheduler.triggerNow(this, targetOn = targetOn, isManualTest = true)
+                refreshAirplaneSection()
+            }
+        }
+        actionRow.addView(btnAirplaneTestNow)
+
+        btnAirplaneExactAlarm = createPillActionButton("Cấp lịch chính xác") {
+            openExactAlarmSettings()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(8)
+            }
+        }
+        actionRow.addView(btnAirplaneExactAlarm)
+
+        btnAirplaneNotifPerm = createPillActionButton("Cấp thông báo") {
+            requestNotificationPermission()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(8)
+            }
+        }
+        actionRow.addView(btnAirplaneNotifPerm)
+        airplaneCard.addView(actionRow)
+
+        airplaneCard.addView(TextView(this).apply {
+            text = "Khi máy đang mở khóa và đã cấp Quyền Trợ năng, SteadyKey VN tự mở Cài đặt để bấm công tắc Chế độ máy bay rồi quay lại. Khi máy đang khóa màn hình, app gửi thông báo 1 chạm để bạn bật/tắt nhanh."
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), dp(10), dp(4), 0)
+        })
+        container.addView(airplaneCard)
+        container.addView(space(12))
+
         // 5. Vùng gõ thử kính mờ.
         val testCard = createGlassCard(24f, padV = 12)
         val testHeader = LinearLayout(this).apply {
@@ -714,6 +883,7 @@ class SetupActivity : AppCompatActivity() {
         )
         bsHoldDelaySlider.isEnabled = bsRepeatOn
         bsRepeatSpeedSlider.isEnabled = bsRepeatOn
+        refreshAirplaneSection()
         val badgeColor = prefs.pressHighlightColor.bgColorOrNull()
         if (prefs.pressHighlightEnabled && badgeColor != null) {
             tilePressColor.badge.background = GradientDrawable().apply {
@@ -722,6 +892,123 @@ class SetupActivity : AppCompatActivity() {
                 setStroke(dp(1), Color.WHITE)
             }
             tilePressColor.badge.setTextColor(prefs.pressHighlightColor.textColorOrNull() ?: Color.WHITE)
+        }
+    }
+
+    private fun refreshAirplaneSection() {
+        val enabled = prefs.airplaneScheduleEnabled
+        val a11yEnabled = AirplaneModeScheduler.isAccessibilityServiceEnabled(this)
+        val exactOk = AirplaneModeScheduler.canScheduleExactAlarms(this)
+        val notifOk = AirplaneModeScheduler.hasNotificationPermission(this)
+        val isOnNow = AirplaneModeScheduler.isAirplaneModeOn(this)
+        val onText = AirplaneScheduleCalculator.formatTime(prefs.airplaneOnHour, prefs.airplaneOnMinute)
+        val offText = AirplaneScheduleCalculator.formatTime(prefs.airplaneOffHour, prefs.airplaneOffMinute)
+        val daysSummary = AirplaneScheduleCalculator.formatDaysSummary(prefs.airplaneDaysMask)
+
+        val sameWarning = if (enabled && AirplaneScheduleCalculator.isSameTime(
+                prefs.airplaneOnHour, prefs.airplaneOnMinute,
+                prefs.airplaneOffHour, prefs.airplaneOffMinute
+            )
+        ) "\n⚠ Giờ bật và giờ tắt đang trùng nhau." else ""
+        val lastLog = prefs.airplaneLastStatus.takeIf { it.isNotBlank() }?.let { "\nGần nhất: $it" } ?: ""
+        val nowState = if (isOnNow) "Đang BẬT" else "Đang TẮT"
+        airplaneSummaryText.text = "Trạng thái máy bay: $nowState • Lặp: $daysSummary$sameWarning$lastLog"
+
+        updateTile(
+            tileAirplaneEnable,
+            active = enabled,
+            subtitle = if (enabled) "$onText → $offText" else "Đã tắt"
+        )
+        updateTile(
+            tileAirplaneAccessibility,
+            active = a11yEnabled,
+            subtitle = if (a11yEnabled) "Đã bật • Tự bấm" else "Chưa bật • Bấm để cấp"
+        )
+        updateTile(
+            tileAirplaneOnTime,
+            active = enabled,
+            subtitle = onText
+        )
+        updateTile(
+            tileAirplaneOffTime,
+            active = enabled,
+            subtitle = offText
+        )
+
+        val mask = prefs.airplaneDaysMask
+        for (i in airplaneDayChips.indices) {
+            val active = (mask and AirplaneScheduleCalculator.ORDERED_DAY_BITS[i]) != 0
+            val chip = airplaneDayChips[i]
+            chip.setTextColor(if (active) Color.parseColor("#0F172A") else Color.WHITE)
+            chip.background = glassRounded(
+                fillColor = if (active) Color.argb(235, 241, 245, 249) else Color.argb(48, 255, 255, 255),
+                strokeColor = if (active) Color.TRANSPARENT else Color.argb(46, 255, 255, 255),
+                radiusDp = 18f
+            )
+        }
+
+        btnAirplaneTestNow.text = if (isOnNow) "Thử TẮT ngay" else "Thử BẬT ngay"
+        btnAirplaneExactAlarm.visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactOk) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+        btnAirplaneNotifPerm.visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifOk) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+    }
+
+    private fun showAccessibilityGuideDialog() {
+        val enabled = AirplaneModeScheduler.isAccessibilityServiceEnabled(this)
+        val msg = if (enabled) {
+            "Dịch vụ \"SteadyKey VN – Hẹn giờ Chế độ máy bay\" đang BẬT. Bạn có muốn mở Cài đặt Trợ năng để kiểm tra không?"
+        } else {
+            "Trong màn hình sắp mở, chọn mục \"Dịch vụ đã cài đặt\" (hoặc \"Ứng dụng đã tải xuống\") → \"SteadyKey VN – Hẹn giờ Chế độ máy bay\" → BẬT.\n\nDịch vụ chỉ kích hoạt vài giây đúng giờ hẹn để bấm công tắc Chế độ máy bay, không đọc nội dung gõ phím."
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Cấp Quyền Trợ năng")
+            .setMessage(msg)
+            .setPositiveButton("Mở Cài đặt Trợ năng") { _, _ ->
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+            .setNegativeButton("Để sau", null)
+            .show()
+    }
+
+    private fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            }
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_NOTIF_PERMISSION
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIF_PERMISSION) {
+            refreshAirplaneSection()
         }
     }
 
@@ -1081,6 +1368,10 @@ class SetupActivity : AppCompatActivity() {
             value.toFloat(),
             resources.displayMetrics
         ).toInt()
+    }
+
+    companion object {
+        private const val REQ_NOTIF_PERMISSION = 4301
     }
 
     /**
