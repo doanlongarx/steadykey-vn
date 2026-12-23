@@ -111,6 +111,8 @@ class AirplaneScheduleCalculatorTest {
     fun testMatchesAirplaneModeLabel() {
         assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("Chế độ máy bay"))
         assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("CHẾ ĐỘ MÁY BAY"))
+        assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("Chế độ máy bay, Đã tắt"))
+        assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("Chế độ máy bay, Đã bật, Nút chuyển đổi"))
         assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("Chế độ trên máy bay"))
         assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("Airplane mode"))
         assertTrue(AirplaneScheduleCalculator.matchesAirplaneModeLabel("Flight mode"))

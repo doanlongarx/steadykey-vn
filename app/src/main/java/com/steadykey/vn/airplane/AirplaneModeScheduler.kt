@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.steadykey.vn.R
 import com.steadykey.vn.storage.DeviceProtectedPrefs
+import com.steadykey.vn.ui.SetupActivity
 import java.util.Calendar
 import java.util.Locale
 
@@ -35,6 +36,8 @@ object AirplaneModeScheduler {
     private const val REQ_CODE_ON = 4101
     private const val REQ_CODE_OFF = 4102
     private const val REQ_CODE_OPEN_SETTINGS = 4103
+    private const val REQ_CODE_SHOW_SETUP = 4104
+    private const val REQ_CODE_DELAYED_TEST = 4105
 
     private const val CHANNEL_ID = "airplane_schedule_channel"
     private const val NOTIFICATION_ID = 4201
@@ -74,10 +77,14 @@ object AirplaneModeScheduler {
         }
     }
 
-    fun isDeviceLockedOrScreenOff(context: Context): Boolean {
+    fun isKeyguardLocked(context: Context): Boolean {
         val km = context.getSystemService(KeyguardManager::class.java)
+        return km?.isKeyguardLocked == true
+    }
+
+    fun isDeviceLockedOrScreenOff(context: Context): Boolean {
         val pm = context.getSystemService(PowerManager::class.java)
-        val locked = km?.isKeyguardLocked == true
+        val locked = isKeyguardLocked(context)
         val screenOff = pm != null && !pm.isInteractive
         return locked || screenOff
     }
@@ -141,6 +148,27 @@ object AirplaneModeScheduler {
         }
     }
 
+    /**
+     * Đặt 1 báo thức thử nghiệm sau [delaySeconds] giây (dùng để kiểm tra tự động bật/tắt
+     * ngay sau khi người dùng bấm khóa màn hình).
+     */
+    fun scheduleDelayedTest(context: Context, targetOn: Boolean, delaySeconds: Int = 6) {
+        val appContext = context.applicationContext
+        val am = appContext.getSystemService(AlarmManager::class.java) ?: return
+        val action = if (targetOn) ACTION_TRIGGER_ON else ACTION_TRIGGER_OFF
+        val intent = Intent(appContext, AirplaneScheduleReceiver::class.java).apply {
+            this.action = action
+        }
+        val pi = PendingIntent.getBroadcast(
+            appContext,
+            REQ_CODE_DELAYED_TEST,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val triggerAt = System.currentTimeMillis() + delaySeconds.coerceIn(3, 30) * 1000L
+        setSingleAlarm(appContext, am, triggerAt, pi)
+    }
+
     private fun setSingleAlarm(
         context: Context,
         am: AlarmManager,
@@ -150,7 +178,14 @@ object AirplaneModeScheduler {
         val canExact = canScheduleExactAlarms(context)
         runCatching {
             if (canExact) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+                // Dùng setAlarmClock để đảm bảo đánh thức CPU đúng từng phút ngay cả trong Deep Doze / EMUI ban đêm.
+                val showIntent = PendingIntent.getActivity(
+                    context,
+                    REQ_CODE_SHOW_SETUP,
+                    Intent(context, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent), pi)
             } else {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
             }
@@ -187,20 +222,16 @@ object AirplaneModeScheduler {
             return
         }
 
-        if (!isManualTest && isDeviceLockedOrScreenOff(appContext)) {
-            prefs.airplaneLastStatus = "$stamp • Màn hình đang khóa — đã gửi thông báo $actionWord 1 chạm"
-            showFallbackNotification(
-                context = appContext,
-                targetOn = targetOn,
-                reason = "Màn hình đang khóa nên Android không cho tự bấm. Chạm để mở Cài đặt và $actionWord Chế độ máy bay."
-            )
-            return
-        }
-
         val service = AirplaneModeAccessibilityService.activeInstance
         if (service != null) {
-            prefs.airplaneLastStatus = "$stamp • Đang tự động $actionWord Chế độ máy bay..."
-            service.requestToggle(targetOn = targetOn, returnAfterToggle = true)
+            val lockedOrOff = !isManualTest && isDeviceLockedOrScreenOff(appContext)
+            val modeNote = if (lockedOrOff) " (khi khóa màn hình)" else ""
+            prefs.airplaneLastStatus = "$stamp • Đang tự động $actionWord Chế độ máy bay$modeNote..."
+            service.requestToggle(
+                targetOn = targetOn,
+                returnAfterToggle = true,
+                wasLockedOrScreenOff = lockedOrOff
+            )
             return
         }
 

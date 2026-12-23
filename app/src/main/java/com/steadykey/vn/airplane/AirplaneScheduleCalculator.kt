@@ -132,7 +132,7 @@ object AirplaneScheduleCalculator {
         if (text.isNullOrBlank()) return false
         val normalized = text.toString().trim().lowercase(Locale.ROOT)
         // Tránh khớp nhầm với tiêu đề hướng dẫn dài của chính app SteadyKey VN.
-        if (normalized.length > 48) return false
+        if (normalized.length > 72) return false
         if (normalized.contains("hẹn giờ") || normalized.contains("steadykey")) return false
         return AIRPLANE_KEYWORDS.any { keyword -> normalized.contains(keyword) }
     }

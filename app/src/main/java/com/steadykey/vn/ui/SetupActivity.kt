@@ -101,6 +101,7 @@ class SetupActivity : AppCompatActivity() {
     private val airplaneDayChips = mutableListOf<TextView>()
     private lateinit var airplaneSummaryText: TextView
     private lateinit var btnAirplaneTestNow: TextView
+    private lateinit var btnAirplaneTestLocked: TextView
     private lateinit var btnAirplaneExactAlarm: TextView
     private lateinit var btnAirplaneNotifPerm: TextView
 
@@ -687,8 +688,17 @@ class SetupActivity : AppCompatActivity() {
         }
         actionRow.addView(btnAirplaneTestNow)
 
-        btnAirplaneExactAlarm = createPillActionButton("Cấp lịch chính xác") {
-            openExactAlarmSettings()
+        btnAirplaneTestLocked = createPillActionButton("Thử khi khóa (6s)") {
+            if (!AirplaneModeScheduler.isAccessibilityServiceEnabled(this)) {
+                showAccessibilityGuideDialog()
+            } else {
+                val targetOn = !AirplaneModeScheduler.isAirplaneModeOn(this)
+                val word = if (targetOn) "BẬT" else "TẮT"
+                AirplaneModeScheduler.scheduleDelayedTest(this, targetOn = targetOn, delaySeconds = 6)
+                prefs.airplaneLastStatus =
+                    "${AirplaneModeScheduler.currentTimeStamp()} • Hãy tắt/khóa màn hình ngay — sẽ tự $word sau 6 giây..."
+                refreshAirplaneSection()
+            }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -697,7 +707,24 @@ class SetupActivity : AppCompatActivity() {
                 marginStart = dp(8)
             }
         }
-        actionRow.addView(btnAirplaneExactAlarm)
+        actionRow.addView(btnAirplaneTestLocked)
+
+        airplaneCard.addView(actionRow)
+
+        val permRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        btnAirplaneExactAlarm = createPillActionButton("Cấp lịch chính xác") {
+            openExactAlarmSettings()
+        }
+        permRow.addView(btnAirplaneExactAlarm)
 
         btnAirplaneNotifPerm = createPillActionButton("Cấp thông báo") {
             requestNotificationPermission()
@@ -709,11 +736,11 @@ class SetupActivity : AppCompatActivity() {
                 marginStart = dp(8)
             }
         }
-        actionRow.addView(btnAirplaneNotifPerm)
-        airplaneCard.addView(actionRow)
+        permRow.addView(btnAirplaneNotifPerm)
+        airplaneCard.addView(permRow)
 
         airplaneCard.addView(TextView(this).apply {
-            text = "Khi máy đang mở khóa và đã cấp Quyền Trợ năng, SteadyKey VN tự mở Cài đặt để bấm công tắc Chế độ máy bay rồi quay lại. Khi máy đang khóa màn hình, app gửi thông báo 1 chạm để bạn bật/tắt nhanh."
+            text = "Hoạt động cả khi khóa màn hình: đến giờ máy tự sáng màn hình, mở Bảng điều khiển nhanh và bấm Chế độ máy bay (nếu máy bạn bật cho phép mở Bảng điều khiển trên màn hình khóa). Nếu màn hình khóa bị chặn, app sẽ gửi thông báo 1 chạm."
             setTextColor(Color.parseColor("#FDE68A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setLineSpacing(dp(2).toFloat(), 1f)
