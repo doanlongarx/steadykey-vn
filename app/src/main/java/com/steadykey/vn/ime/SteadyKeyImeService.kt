@@ -62,11 +62,14 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         syncConfigToViewAndEngine()
     }
 
+    private val blurRestoreFrame2Runnable = Runnable {
+        applyBlurRadiusExact()
+    }
     private val blurResyncImmediateRunnable = Runnable {
-        resyncBackgroundBlurNow()
+        triggerTwoFrameBlurNudge()
     }
     private val blurResyncPostAnimRunnable = Runnable {
-        resyncBackgroundBlurNow()
+        triggerTwoFrameBlurNudge()
     }
 
     override fun onCreate() {
@@ -106,6 +109,12 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                val sizeChanged = (r - l) != (or - ol) || (b - t) != (ob - ot)
+                if (sizeChanged && (r - l) > 0 && (b - t) > 0) {
+                    applyTransparentWindowStyle(forceResyncBlur = true)
+                }
+            }
         }
         rootInputView = root
 
@@ -124,6 +133,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             onQuickSettingsVisibilityChanged = {
                 root.requestLayout()
                 window?.window?.decorView?.requestLayout()
+                applyTransparentWindowStyle(forceResyncBlur = true)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -272,32 +282,49 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     private fun cancelPendingBlurResync() {
         val decor = window?.window?.peekDecorView() ?: return
+        decor.removeCallbacks(blurRestoreFrame2Runnable)
         decor.removeCallbacks(blurResyncImmediateRunnable)
         decor.removeCallbacks(blurResyncPostAnimRunnable)
     }
 
     /**
-     * Ép DecorView ghi lại BackgroundBlurDrawable lên Surface mới tạo của InputMethod trên Android 12+.
-     * Dùng bước nhích (blurRadius - 1 -> blurRadius) để vượt qua check `if (mBackgroundBlurRadius == r) return`
-     * của AOSP mà KHÔNG bao giờ chớp về 0 (trong suốt).
+     * Đồng bộ `BackgroundBlurDrawable` qua **2 khung hình VSYNC thực sự** trên Android 12+:
+     * - Khung hình 1: đặt `blurRadius - 1` (lệch 1px, mắt thường không thấy) và vẽ khung hình thật
+     *   để `ViewRootImpl.Aggregator` ghi nhận thay đổi so với cache `mLastSentBlurRegions`.
+     * - Khung hình 2 (`postOnAnimation`): đặt lại đúng `blurRadius` -> ép SurfaceFlinger nhận
+     *   `Transaction.setBackgroundBlurRegions` trên BLAST Surface mới / vừa đổi kích thước.
      */
-    private fun resyncBackgroundBlurNow() {
+    private fun triggerTwoFrameBlurNudge() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val win = window?.window ?: return
         val decor = win.peekDecorView() ?: return
         val blurRadiusPx = computeDesiredBlurRadiusPx()
+        decor.removeCallbacks(blurRestoreFrame2Runnable)
         if (blurRadiusPx > 0) {
             if (decor.background == null) {
                 win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             }
             val nudge = (blurRadiusPx - 1).coerceAtLeast(1)
-            runCatching {
-                win.setBackgroundBlurRadius(nudge)
-                win.setBackgroundBlurRadius(blurRadiusPx)
-            }
+            runCatching { win.setBackgroundBlurRadius(nudge) }
+            decor.invalidate()
+            rootInputView?.invalidate()
+            keyboardView?.invalidate()
+            decor.postOnAnimation(blurRestoreFrame2Runnable)
         } else {
             runCatching { win.setBackgroundBlurRadius(0) }
+            decor.invalidate()
         }
+    }
+
+    private fun applyBlurRadiusExact() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val win = window?.window ?: return
+        val decor = win.peekDecorView() ?: return
+        val blurRadiusPx = computeDesiredBlurRadiusPx()
+        if (blurRadiusPx > 0 && decor.background == null) {
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
         decor.invalidate()
         rootInputView?.invalidate()
         keyboardView?.invalidate()
@@ -338,18 +365,11 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                     win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 }
                 if (forceResyncBlur && blurRadiusPx > 0) {
-                    val nudge = (blurRadiusPx - 1).coerceAtLeast(1)
-                    runCatching {
-                        win.setBackgroundBlurRadius(nudge)
-                        win.setBackgroundBlurRadius(blurRadiusPx)
-                    }
-                    decor.invalidate()
-                    keyboardView?.invalidate()
-                    decor.removeCallbacks(blurResyncImmediateRunnable)
-                    decor.removeCallbacks(blurResyncPostAnimRunnable)
+                    cancelPendingBlurResync()
+                    triggerTwoFrameBlurNudge()
                     decor.post(blurResyncImmediateRunnable)
                     // Đồng bộ thêm 1 nhịp sau hiệu ứng trượt lên (insets_animation) để SurfaceFlinger luôn giữ blur.
-                    decor.postDelayed(blurResyncPostAnimRunnable, 140L)
+                    decor.postDelayed(blurResyncPostAnimRunnable, 220L)
                 } else {
                     runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
                     decor.invalidate()
@@ -456,6 +476,15 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onWindowHidden() {
         cancelPendingBlurResync()
+        // Xóa cache blurRegions trong ViewRootImpl.Aggregator khi ẩn bàn phím để lần mở tiếp theo
+        // (trên BLAST Surface mới) luôn phát transaction setBackgroundBlurRegions tươi mới ngay khung hình đầu.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window?.window?.let { win ->
+                if (win.peekDecorView() != null) {
+                    runCatching { win.setBackgroundBlurRadius(0) }
+                }
+            }
+        }
         keyboardView?.dismissPopup()
         super.onWindowHidden()
     }
@@ -507,7 +536,8 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             parkinsonDynamicHitTargets = prefs.parkinsonDynamicHitTargets,
             parkinsonBackspaceRepeatEnabled = prefs.parkinsonBackspaceRepeatEnabled,
             parkinsonBackspaceHoldDelayMs = prefs.parkinsonBackspaceHoldDelayMs,
-            parkinsonBackspaceRepeatIntervalMs = prefs.parkinsonBackspaceRepeatIntervalMs
+            parkinsonBackspaceRepeatIntervalMs = prefs.parkinsonBackspaceRepeatIntervalMs,
+            bgBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && computeDesiredBlurRadiusPx() > 0
         )
         landscapePanelView?.applyTheme(
             themeMode = prefs.themeMode,
@@ -534,7 +564,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         if (prefs.bgTransparencyPercent > 0) {
             window?.window?.navigationBarColor = Color.TRANSPARENT
         }
-        applyTransparentWindowStyle()
+        applyTransparentWindowStyle(forceResyncBlur = isInputViewShown)
         rootInputView?.requestLayout()
         window?.window?.decorView?.requestLayout()
         refreshLandscapePanelAndEnterLabel()
@@ -751,6 +781,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     override fun onCycleTransparency() {
         prefs.cycleTransparencyPreset()
         syncConfigToViewAndEngine()
+        applyTransparentWindowStyle(forceResyncBlur = true)
     }
 
     override fun onOpenSettings() {
@@ -793,6 +824,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         }
         rootInputView?.requestLayout()
         window?.window?.decorView?.requestLayout()
+        applyTransparentWindowStyle(forceResyncBlur = true)
     }
 
     override fun onCursorMove(steps: Int) {

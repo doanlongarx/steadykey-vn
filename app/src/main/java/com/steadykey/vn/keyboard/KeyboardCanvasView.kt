@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -68,6 +69,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var keyTransparencyPercent: Int = DeviceProtectedPrefs.DEFAULT_KEY_TRANSPARENCY
     private var bgTransparencyPercent: Int = DeviceProtectedPrefs.DEFAULT_BG_TRANSPARENCY
     private var pressHighlightEnabled: Boolean = true
+    private var bgBlurActive: Boolean = false
     private var pressHighlightColor: PressHighlightColor = PressHighlightColor.THEME_DEFAULT
     private var palette: KeyboardPalette = KeyboardPalette.from(
         mode = themeMode,
@@ -372,7 +374,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         parkinsonDynamicHitTargets: Boolean = true,
         parkinsonBackspaceRepeatEnabled: Boolean = true,
         parkinsonBackspaceHoldDelayMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_HOLD_DELAY_MS,
-        parkinsonBackspaceRepeatIntervalMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS
+        parkinsonBackspaceRepeatIntervalMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS,
+        bgBlurActive: Boolean = false
     ) {
         val sizeChanged = this.vietnameseRowVisible != vietnameseRowVisible || this.heightMode != heightMode
         this.themeMode = themeMode
@@ -395,6 +398,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         this.keyTransparencyPercent = keyTransparencyPercent.coerceIn(0, 90)
         this.bgTransparencyPercent = bgTransparencyPercent.coerceIn(0, 100)
         this.pressHighlightEnabled = pressHighlightEnabled
+        this.bgBlurActive = bgBlurActive
         this.pressHighlightColor = pressHighlightColor
         this.palette = KeyboardPalette.from(
             mode = themeMode,
@@ -857,7 +861,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun recordFadingKey(keyId: Int) {
-        if (!heightMode.isFastNormalMode || !palette.pressHighlightEnabled) return
+        if (!heightMode.isFastNormalMode || !palette.pressHighlightEnabled || bgBlurActive) return
         fadingKeyIds[fadeWriteIndex] = keyId
         fadingKeyStartMs[fadeWriteIndex] = SystemClock.uptimeMillis()
         fadeWriteIndex = (fadeWriteIndex + 1) % FADE_SLOTS
@@ -880,7 +884,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun currentPopupScale(nowMs: Long): Float {
-        if (!heightMode.isFastNormalMode) return 1f
+        if (!heightMode.isFastNormalMode || bgBlurActive || useFloatingPopup) return 1f
         val elapsed = nowMs - popupStartMs
         if (elapsed >= POPUP_SCALE_DURATION_MS || elapsed < 0L) return 1f
         val t = elapsed.toFloat() / POPUP_SCALE_DURATION_MS
@@ -1267,19 +1271,26 @@ class KeyboardCanvasView @JvmOverloads constructor(
             ) {
                 val movedAcrossScreen = floatingPopupWindow.isShowing &&
                     (lastPopupWinX != desiredX || lastPopupWinY != desiredY || lastPopupWinW != desiredW || lastPopupWinH != desiredH)
-                if (movedAcrossScreen) {
-                    // Tránh EMUI/Android 12 nội suy trượt/bay chéo cửa sổ PopupWindow khi đổi vị trí.
-                    popupOverlayView.clearStrip()
-                    runCatching { floatingPopupWindow.dismiss() }
-                }
                 lastPopupWinX = desiredX
                 lastPopupWinY = desiredY
                 lastPopupWinW = desiredW
                 lastPopupWinH = desiredH
-                floatingPopupWindow.width = desiredW
-                floatingPopupWindow.height = desiredH
-                runCatching {
-                    floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, desiredX, desiredY)
+                if (movedAcrossScreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    // Android 14+ (bao gồm MagicOS 11): di chuyển in-place để tránh hủy/tạo Surface mới gây khựng.
+                    runCatching {
+                        floatingPopupWindow.update(desiredX, desiredY, desiredW, desiredH)
+                    }
+                } else {
+                    if (movedAcrossScreen) {
+                        // Tránh EMUI/Android 12 nội suy trượt/bay chéo cửa sổ PopupWindow khi đổi vị trí.
+                        popupOverlayView.clearStrip()
+                        runCatching { floatingPopupWindow.dismiss() }
+                    }
+                    floatingPopupWindow.width = desiredW
+                    floatingPopupWindow.height = desiredH
+                    runCatching {
+                        floatingPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, desiredX, desiredY)
+                    }
                 }
             }
 

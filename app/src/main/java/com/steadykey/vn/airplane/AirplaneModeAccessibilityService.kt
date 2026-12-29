@@ -1,6 +1,7 @@
 package com.steadykey.vn.airplane
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
@@ -111,6 +112,9 @@ class AirplaneModeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
+        // Khi nhàn rỗi (không có lịch bật/tắt đang chạy), tắt hoàn toàn nhận sự kiện Accessibility
+        // để tránh phát sinh IPC + duyệt cây View trên main thread mỗi lần gõ phím.
+        setEventMonitoringEnabled(activeRequest != null)
     }
 
     override fun onDestroy() {
@@ -157,6 +161,7 @@ class AirplaneModeAccessibilityService : AccessibilityService() {
                 lockScreenMode = lockedOrOff
             )
             activeRequest = req
+            setEventMonitoringEnabled(true)
 
             if (lockedOrOff) {
                 acquireBriefWakeLock()
@@ -392,6 +397,41 @@ class AirplaneModeAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(startAfterWakeRunnable)
         handler.removeCallbacks(pollRunnable)
         releaseWakeLock()
+        setEventMonitoringEnabled(false)
+    }
+
+    /**
+     * Bật/tắt động bộ lọc sự kiện Accessibility:
+     * - `enabled = false` (nhàn rỗi): `eventTypes = 0`, `flags = 0` → 0 sự kiện IPC khi gõ phím.
+     * - `enabled = true` (đang bật/tắt Chế độ máy bay ~10s): mở đầy đủ cờ đọc Cài đặt & Quick Settings.
+     */
+    private fun setEventMonitoringEnabled(enabled: Boolean) {
+        val info = runCatching { serviceInfo }.getOrNull() ?: return
+        val desiredEvents = if (enabled) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        } else {
+            0
+        }
+        val desiredFlags = if (enabled) {
+            AccessibilityServiceInfo.DEFAULT or
+                AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+                AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        } else {
+            0
+        }
+        val desiredTimeout = if (enabled) 120L else 500L
+        if (info.eventTypes == desiredEvents &&
+            info.flags == desiredFlags &&
+            info.notificationTimeout == desiredTimeout
+        ) {
+            return
+        }
+        info.eventTypes = desiredEvents
+        info.flags = desiredFlags
+        info.notificationTimeout = desiredTimeout
+        runCatching { serviceInfo = info }
     }
 
     companion object {
