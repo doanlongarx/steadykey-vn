@@ -288,4 +288,40 @@ class KeyboardHeightModeAndPixelLayoutTest {
         assertEquals(listOf("4", "5", "6", "+"), numpad.keyRows[1].map { it.label })
         assertEquals(listOf("7", "8", "9", "⌫"), numpad.keyRows[2].map { it.label })
     }
+
+    @Test
+    fun testFrostedFallbackRaisesBackgroundAlphaWhenHardwareBlurUnavailable() {
+        val rawAlpha = KeyboardPalette.computeEffectiveBackgroundAlpha(
+            bgTransparencyPercent = 80,
+            frostedFallbackBlurPercent = 0
+        )
+        assertTrue("Raw 80% transparency should keep low alpha (~51), was $rawAlpha", rawAlpha in 45..58)
+
+        val frosted40Alpha = KeyboardPalette.computeEffectiveBackgroundAlpha(
+            bgTransparencyPercent = 80,
+            frostedFallbackBlurPercent = 40
+        )
+        assertTrue("Frosted fallback at 40% should raise alpha into frosted glass range, was $frosted40Alpha", frosted40Alpha in 165..185)
+
+        val frosted100Alpha = KeyboardPalette.computeEffectiveBackgroundAlpha(
+            bgTransparencyPercent = 80,
+            frostedFallbackBlurPercent = 100
+        )
+        assertTrue("Frosted fallback at 100% should be denser than 40%, was $frosted100Alpha vs $frosted40Alpha", frosted100Alpha > frosted40Alpha)
+        assertTrue("Frosted fallback at 100% should stay translucent (<=220), was $frosted100Alpha", frosted100Alpha <= 220)
+
+        val solidOpaqueAlpha = KeyboardPalette.computeEffectiveBackgroundAlpha(
+            bgTransparencyPercent = 0,
+            frostedFallbackBlurPercent = 40
+        )
+        assertEquals(255, solidOpaqueAlpha)
+
+        val palette = KeyboardPalette.from(
+            mode = KeyboardThemeMode.HIGH_CONTRAST_DARK,
+            keyTransparencyPercent = 10,
+            bgTransparencyPercent = 80,
+            frostedFallbackBlurPercent = 40
+        )
+        assertEquals(40, palette.frostedFallbackBlurPercent)
+    }
 }

@@ -16,7 +16,9 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
+import androidx.core.content.ContextCompat
 import com.steadykey.vn.R
+import java.util.function.Consumer
 import com.steadykey.vn.keyboard.EmojiPickerPanelView
 import com.steadykey.vn.keyboard.HapticFeedbackHelper
 import com.steadykey.vn.keyboard.KeyboardActionListener
@@ -57,6 +59,8 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     private var currentEditorInfo: EditorInfo? = null
     private var isLandscapeMode: Boolean = false
     private var lastCharCommittedWasWord: Boolean = false
+    private var isSystemCrossWindowBlurEnabled: Boolean = false
+    private var crossWindowBlurListener: Consumer<Boolean>? = null
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         syncConfigToViewAndEngine()
@@ -90,11 +94,32 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             )
         )
         isLandscapeMode = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wm = getSystemService(WindowManager::class.java)
+            isSystemCrossWindowBlurEnabled = runCatching { wm?.isCrossWindowBlurEnabled == true }.getOrDefault(false)
+            val listener = Consumer<Boolean> { enabled ->
+                if (isSystemCrossWindowBlurEnabled != enabled) {
+                    isSystemCrossWindowBlurEnabled = enabled
+                    syncConfigToViewAndEngine()
+                }
+            }
+            crossWindowBlurListener = listener
+            runCatching { wm?.addCrossWindowBlurEnabledListener(mainExecutor, listener) }
+        }
         prefs.registerListener(prefsListener)
     }
 
     override fun onDestroy() {
         cancelPendingBlurResync()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            crossWindowBlurListener?.let { listener ->
+                runCatching {
+                    getSystemService(WindowManager::class.java)
+                        ?.removeCrossWindowBlurEnabledListener(listener)
+                }
+            }
+            crossWindowBlurListener = null
+        }
         prefs.unregisterListener(prefsListener)
         super.onDestroy()
     }
@@ -224,7 +249,11 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onWindowShown() {
         super.onWindowShown()
-        applyTransparentWindowStyle(forceResyncBlur = true)
+        if (refreshSystemCrossWindowBlurFlag()) {
+            syncConfigToViewAndEngine()
+        } else {
+            applyTransparentWindowStyle(forceResyncBlur = true)
+        }
     }
 
     override fun onConfigureWindow(win: android.view.Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
@@ -299,6 +328,44 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         return (radiusDp * resources.displayMetrics.density).toInt().coerceIn(12, 120)
     }
 
+    private fun refreshSystemCrossWindowBlurFlag(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val wm = window?.window?.windowManager ?: getSystemService(WindowManager::class.java)
+        val live = runCatching { wm?.isCrossWindowBlurEnabled == true }.getOrDefault(isSystemCrossWindowBlurEnabled)
+        if (live != isSystemCrossWindowBlurEnabled) {
+            isSystemCrossWindowBlurEnabled = live
+            return true
+        }
+        return false
+    }
+
+    private fun isHardwareBlurActive(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            isSystemCrossWindowBlurEnabled &&
+            computeDesiredBlurRadiusPx() > 0
+    }
+
+    private fun computeFrostedFallbackBlurPercent(): Int {
+        if (!::prefs.isInitialized || !prefs.bgBlurEnabled) return 0
+        return if (isHardwareBlurActive()) 0 else prefs.bgBlurPercent
+    }
+
+    /**
+     * Đảm bảo DecorView luôn có nền [R.drawable.ime_translucent_blur_bg] (GradientDrawable alpha #02,
+     * có Outline hình chữ nhật hợp lệ) trước khi gọi `setBackgroundBlurRadius`: trên Android 13/14
+     * và Xiaomi MIUI/HyperOS (Mi Pad 5), nền ColorDrawable alpha=0 dễ khiến BackgroundBlurDrawable bị bỏ qua.
+     * Không ghi đè nếu DecorView đã bọc sẵn LayerDrawable chứa BackgroundBlurDrawable.
+     */
+    private fun ensureBlurWindowBackground(win: android.view.Window) {
+        val decor = win.peekDecorView() ?: return
+        val currentBg = decor.background
+        if (currentBg == null || (currentBg is ColorDrawable && currentBg.alpha == 0)) {
+            ContextCompat.getDrawable(this, R.drawable.ime_translucent_blur_bg)?.let {
+                win.setBackgroundDrawable(it)
+            }
+        }
+    }
+
     private fun cancelPendingBlurResync() {
         val decor = window?.window?.peekDecorView() ?: return
         decor.removeCallbacks(blurRestoreFrame2Runnable)
@@ -317,12 +384,10 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val win = window?.window ?: return
         val decor = win.peekDecorView() ?: return
-        val blurRadiusPx = computeDesiredBlurRadiusPx()
+        val blurRadiusPx = if (isSystemCrossWindowBlurEnabled) computeDesiredBlurRadiusPx() else 0
         decor.removeCallbacks(blurRestoreFrame2Runnable)
         if (blurRadiusPx > 0) {
-            if (decor.background == null) {
-                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            }
+            ensureBlurWindowBackground(win)
             val nudge = (blurRadiusPx - 1).coerceAtLeast(1)
             runCatching { win.setBackgroundBlurRadius(nudge) }
             decor.invalidate()
@@ -339,9 +404,9 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val win = window?.window ?: return
         val decor = win.peekDecorView() ?: return
-        val blurRadiusPx = computeDesiredBlurRadiusPx()
-        if (blurRadiusPx > 0 && decor.background == null) {
-            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        val blurRadiusPx = if (isSystemCrossWindowBlurEnabled) computeDesiredBlurRadiusPx() else 0
+        if (blurRadiusPx > 0) {
+            ensureBlurWindowBackground(win)
         }
         runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
         decor.invalidate()
@@ -355,6 +420,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
     ) {
         val win = targetWindow ?: return
         win.setFormat(PixelFormat.TRANSLUCENT)
+        win.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         // TUYỆT ĐỐI KHÔNG bật FLAG_BLUR_BEHIND vì cờ đó làm mờ cả màn hình phía trên bàn phím.
         win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -372,7 +438,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         // Android 12+ (API 31+): Chỉ dùng setBackgroundBlurRadius() để SurfaceFlinger CHỈ làm mờ
         // đúng vùng nền bàn phím (BackgroundBlurDrawable của decorView), giữ màn hình phía trên sắc nét 100%.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val blurRadiusPx = computeDesiredBlurRadiusPx()
+            val blurRadiusPx = if (isSystemCrossWindowBlurEnabled) computeDesiredBlurRadiusPx() else 0
             val lp = win.attributes
             if (lp != null && lp.blurBehindRadius != 0) {
                 lp.blurBehindRadius = 0
@@ -380,9 +446,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             }
             val decor = win.peekDecorView()
             if (decor != null) {
-                if (decor.background == null) {
-                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                }
+                ensureBlurWindowBackground(win)
                 if (forceResyncBlur && blurRadiusPx > 0) {
                     cancelPendingBlurResync()
                     triggerTwoFrameBlurNudge()
@@ -440,6 +504,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         } else {
             view.setKeyboardMode(KeyboardMode.LETTERS)
         }
+        refreshSystemCrossWindowBlurFlag()
         syncConfigToViewAndEngine()
         applyTransparentWindowStyle(forceResyncBlur = true)
         refreshAutoCapState()
@@ -556,13 +621,16 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             parkinsonBackspaceRepeatEnabled = prefs.parkinsonBackspaceRepeatEnabled,
             parkinsonBackspaceHoldDelayMs = prefs.parkinsonBackspaceHoldDelayMs,
             parkinsonBackspaceRepeatIntervalMs = prefs.parkinsonBackspaceRepeatIntervalMs,
-            bgBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && computeDesiredBlurRadiusPx() > 0
+            bgBlurActive = isHardwareBlurActive(),
+            frostedFallbackBlurPercent = computeFrostedFallbackBlurPercent()
         )
+        val frostedFallback = computeFrostedFallbackBlurPercent()
         landscapePanelView?.applyTheme(
             themeMode = prefs.themeMode,
             keyTransparencyPercent = prefs.keyTransparencyPercent,
             bgTransparencyPercent = prefs.bgTransparencyPercent,
-            isPixelMode = prefs.keyboardHeightMode.isPixelMode
+            isPixelMode = prefs.keyboardHeightMode.isPixelMode,
+            frostedFallbackBlurPercent = frostedFallback
         )
         if (!prefs.keyboardHeightMode.isFastNormalMode && isEmojiPickerVisible) {
             showEmojiPicker(false)
@@ -574,7 +642,8 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 bgTransparencyPercent = prefs.bgTransparencyPercent,
                 pressHighlightEnabled = prefs.pressHighlightEnabled,
                 pressHighlightColor = prefs.pressHighlightColor,
-                isPixelMode = prefs.keyboardHeightMode.isPixelMode
+                isPixelMode = prefs.keyboardHeightMode.isPixelMode,
+                frostedFallbackBlurPercent = frostedFallback
             )
         )
         keyboardView?.let { kv ->

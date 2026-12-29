@@ -212,19 +212,21 @@ class LandscapeComposePanelView(context: Context) : LinearLayout(context) {
         themeMode: KeyboardThemeMode,
         keyTransparencyPercent: Int = 0,
         bgTransparencyPercent: Int = 0,
-        isPixelMode: Boolean = false
+        isPixelMode: Boolean = false,
+        frostedFallbackBlurPercent: Int = 0
     ) {
         palette = KeyboardPalette.from(
             mode = themeMode,
             keyTransparencyPercent = keyTransparencyPercent,
             bgTransparencyPercent = bgTransparencyPercent,
-            isPixelMode = isPixelMode
+            isPixelMode = isPixelMode,
+            frostedFallbackBlurPercent = frostedFallbackBlurPercent
         )
         // Bỏ viền khung nhập liệu ngang, hòa liền mạch với nền bàn phím (đồng bộ độ trong suốt nền).
         setBackgroundColor(palette.background)
         scrollView.background = null
 
-        if (bgTransparencyPercent >= 45) {
+        if (Color.alpha(palette.background) < 180) {
             val shadowColor = if (themeMode == KeyboardThemeMode.HIGH_CONTRAST_LIGHT) {
                 Color.argb(200, 255, 255, 255)
             } else {

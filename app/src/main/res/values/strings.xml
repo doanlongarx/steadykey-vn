@@ -38,7 +38,8 @@
     <string name="transparency_hint" formatted="false">Áp dụng cho tất cả giao diện (0% đặc, 90–100% xuyên nền)</string>
     <string name="toggle_bg_blur">Làm mờ nền phía sau (Blur)</string>
     <string name="bg_blur_strength_label">Độ làm mờ nền (Blur): %1$d%%</string>
-    <string name="bg_blur_unsupported_note">Thiết bị Android dưới 12 hoặc đang tắt hiệu ứng làm mờ hệ thống.</string>
+    <string name="bg_blur_unsupported_note">Android dưới 12 không hỗ trợ blur phần cứng — bàn phím tự chuyển sang nền kính mờ dự phòng khi bật Blur.</string>
+    <string name="bg_blur_os_disabled_note">Hệ thống (MIUI/HyperOS hoặc Tiết kiệm pin) đang tắt làm mờ cửa sổ — bàn phím tự dùng nền kính mờ dự phòng để không bị trong suốt. Trên Xiaomi/Mi Pad, muốn bật blur phần cứng: tắt Tiết kiệm pin và vào Tùy chọn nhà phát triển → bật \"Cho phép làm mờ ở cấp cửa sổ\".</string>
     <string name="toggle_press_highlight">Đổi màu phím khi nhấn</string>
     <string name="press_color_label">Màu khi nhấn phím: %1$s</string>
     <string name="toggle_haptic">Phản hồi rung khi nhấn phím</string>

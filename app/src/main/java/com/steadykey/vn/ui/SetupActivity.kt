@@ -33,8 +33,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.util.function.Consumer
 import com.steadykey.vn.BuildConfig
 import com.steadykey.vn.R
 import com.steadykey.vn.airplane.AirplaneModeScheduler
@@ -114,6 +116,8 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var bgTransSlider: PillSliderView
     private lateinit var blurSlider: PillSliderView
     private lateinit var hapticSlider: PillSliderView
+    private lateinit var blurStatusNote: TextView
+    private var crossWindowBlurListener: Consumer<Boolean>? = null
 
     private data class QuickTileViews(
         val root: LinearLayout,
@@ -128,18 +132,35 @@ class SetupActivity : AppCompatActivity() {
         hapticHelper = HapticFeedbackHelper(this)
         setContentView(buildContentView())
         applyFrostedWindowStyle()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val listener = Consumer<Boolean> { _ -> refreshBlurStatusNote() }
+            crossWindowBlurListener = listener
+            runCatching { windowManager.addCrossWindowBlurEnabledListener(mainExecutor, listener) }
+        }
         refreshAllTiles()
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            crossWindowBlurListener?.let { listener ->
+                runCatching { windowManager.removeCrossWindowBlurEnabledListener(listener) }
+            }
+            crossWindowBlurListener = null
+        }
+        super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
         updateImeStatus()
         refreshAllTiles()
+        refreshBlurStatusNote()
     }
 
     private fun applyFrostedWindowStyle() {
         window.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val blurBg = ContextCompat.getDrawable(this@SetupActivity, R.drawable.ime_translucent_blur_bg)
+            setBackgroundDrawable(blurBg ?: ColorDrawable(Color.TRANSPARENT))
             setFormat(PixelFormat.TRANSLUCENT)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
@@ -299,16 +320,15 @@ class SetupActivity : AppCompatActivity() {
         }
         sliderCard.addView(createSliderRow(hapticSlider, btnToggleHaptic))
 
-        val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
-        if (!blurSupported) {
-            sliderCard.addView(TextView(this).apply {
-                text = getString(R.string.bg_blur_unsupported_note)
-                setTextColor(Color.parseColor("#FDE68A"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(8), dp(10), dp(8), 0)
-            })
+        blurStatusNote = TextView(this).apply {
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(8), dp(10), dp(8), 0)
+            visibility = View.GONE
         }
+        sliderCard.addView(blurStatusNote)
+        refreshBlurStatusNote()
         container.addView(sliderCard)
         container.addView(space(12))
 
@@ -819,6 +839,23 @@ class SetupActivity : AppCompatActivity() {
 
         blurSlider.isEnabled = prefs.bgBlurEnabled
         hapticSlider.isEnabled = prefs.hapticEnabled
+        refreshBlurStatusNote()
+    }
+
+    private fun refreshBlurStatusNote() {
+        if (!::blurStatusNote.isInitialized) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            blurStatusNote.text = getString(R.string.bg_blur_unsupported_note)
+            blurStatusNote.visibility = View.VISIBLE
+            return
+        }
+        val blurEnabledByOs = runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
+        if (!blurEnabledByOs) {
+            blurStatusNote.text = getString(R.string.bg_blur_os_disabled_note)
+            blurStatusNote.visibility = View.VISIBLE
+        } else {
+            blurStatusNote.visibility = View.GONE
+        }
     }
 
     private fun refreshAllTiles() {

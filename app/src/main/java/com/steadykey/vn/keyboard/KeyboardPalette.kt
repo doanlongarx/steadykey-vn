@@ -45,24 +45,46 @@ data class KeyboardPalette(
     val pressHighlightEnabled: Boolean,
     val isPixelStyle: Boolean = false,
     val isPebbleStyle: Boolean = false,
-    val subLabelColor: Int = Color.parseColor("#9AA0A6")
+    val subLabelColor: Int = Color.parseColor("#9AA0A6"),
+    val frostedFallbackBlurPercent: Int = 0
 ) {
     companion object {
+        internal fun computeEffectiveBackgroundAlpha(
+            bgTransparencyPercent: Int,
+            frostedFallbackBlurPercent: Int
+        ): Int {
+            val bgT = bgTransparencyPercent.coerceIn(0, 100)
+            val frostedBlur = frostedFallbackBlurPercent.coerceIn(0, 100)
+            val rawBgAlpha = (255f * (100 - bgT) / 100f).toInt().coerceIn(0, 255)
+            // Khi người dùng bật Blur nhưng hệ thống (ví dụ MIUI/HyperOS trên Mi Pad 5, Tiết kiệm pin,
+            // hoặc Android < 12) tắt cross-window blur phần cứng: tự động nâng nền sang lớp kính mờ
+            // (frosted glass ~57%–85% theo thanh Làm mờ nền) để không bị trong suốt thô.
+            val frostedMinAlpha = if (frostedBlur > 0) {
+                (145f + (frostedBlur / 100f) * 73f).toInt().coerceIn(145, 218)
+            } else {
+                0
+            }
+            return maxOf(rawBgAlpha, frostedMinAlpha)
+        }
+
         fun from(
             mode: KeyboardThemeMode,
             keyTransparencyPercent: Int = 0,
             bgTransparencyPercent: Int = 0,
             pressHighlightEnabled: Boolean = true,
             pressHighlightColor: PressHighlightColor = PressHighlightColor.THEME_DEFAULT,
-            isPixelMode: Boolean = false
+            isPixelMode: Boolean = false,
+            frostedFallbackBlurPercent: Int = 0
         ): KeyboardPalette {
             val base = if (isPixelMode) pixelBasePaletteFor(mode) else basePaletteFor(mode)
             val keyT = keyTransparencyPercent.coerceIn(0, 90)
             val bgT = bgTransparencyPercent.coerceIn(0, 100)
+            val frostedBlur = frostedFallbackBlurPercent.coerceIn(0, 100)
             val isPebble = base.isPebbleStyle
 
-            val bgAlpha = (255f * (100 - bgT) / 100f).toInt().coerceIn(0, 255)
-            val toolbarAlpha = (255f * (100 - bgT) / 100f).toInt().coerceIn(if (isPixelMode) 0 else 55, 255)
+            val bgAlpha = computeEffectiveBackgroundAlpha(bgT, frostedBlur)
+            val rawToolbarAlpha = (255f * (100 - bgT) / 100f).toInt().coerceIn(if (isPixelMode) 0 else 55, 255)
+            val toolbarAlpha = maxOf(rawToolbarAlpha, bgAlpha)
             val dividerAlpha = if (isPixelMode || isPebble) 0 else (255f * (100 - bgT * 0.55f) / 100f).toInt().coerceIn(90, 255)
 
             val keyAlpha = (255f * (100 - keyT) / 100f).toInt().coerceIn(24, 255)
@@ -120,7 +142,8 @@ data class KeyboardPalette(
                 popupBg = withAlpha(base.popupBg, (255f * (100 - keyT * 0.25f) / 100f).toInt().coerceIn(195, 255)),
                 pressHighlightEnabled = pressHighlightEnabled,
                 isPixelStyle = isPixelMode,
-                isPebbleStyle = isPebble
+                isPebbleStyle = isPebble,
+                frostedFallbackBlurPercent = frostedBlur
             )
         }
 

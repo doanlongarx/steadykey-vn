@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -274,6 +276,12 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     // Pre-allocated Paint/RectF objects: tuyệt đối KHÔNG cấp phát trong onDraw().
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val frostedSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val frostedRimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var cachedFrostedWidth: Int = -1
+    private var cachedFrostedHeight: Int = -1
+    private var cachedFrostedTheme: KeyboardThemeMode? = null
+    private var cachedFrostedPercent: Int = -1
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -375,7 +383,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         parkinsonBackspaceRepeatEnabled: Boolean = true,
         parkinsonBackspaceHoldDelayMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_HOLD_DELAY_MS,
         parkinsonBackspaceRepeatIntervalMs: Int = DeviceProtectedPrefs.DEFAULT_PARKINSON_BS_REPEAT_INTERVAL_MS,
-        bgBlurActive: Boolean = false
+        bgBlurActive: Boolean = false,
+        frostedFallbackBlurPercent: Int = 0
     ) {
         val sizeChanged = this.vietnameseRowVisible != vietnameseRowVisible || this.heightMode != heightMode
         this.themeMode = themeMode
@@ -406,7 +415,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
             bgTransparencyPercent = this.bgTransparencyPercent,
             pressHighlightEnabled = this.pressHighlightEnabled,
             pressHighlightColor = this.pressHighlightColor,
-            isPixelMode = this.heightMode.isPixelMode
+            isPixelMode = this.heightMode.isPixelMode,
+            frostedFallbackBlurPercent = frostedFallbackBlurPercent
         )
         this.telexEnabled = telexEnabled
         this.vietnameseRowVisible = vietnameseRowVisible
@@ -654,6 +664,46 @@ class KeyboardCanvasView @JvmOverloads constructor(
         }
     }
 
+    private fun ensureFrostedSheenShader(w: Int, h: Int) {
+        val frostedPct = palette.frostedFallbackBlurPercent
+        if (w == cachedFrostedWidth &&
+            h == cachedFrostedHeight &&
+            themeMode == cachedFrostedTheme &&
+            frostedPct == cachedFrostedPercent &&
+            frostedSheenPaint.shader != null
+        ) {
+            return
+        }
+        cachedFrostedWidth = w
+        cachedFrostedHeight = h
+        cachedFrostedTheme = themeMode
+        cachedFrostedPercent = frostedPct
+        val ratio = (frostedPct / 100f).coerceIn(0f, 1f)
+        if (themeMode == KeyboardThemeMode.HIGH_CONTRAST_LIGHT) {
+            val topColor = Color.argb((38 + ratio * 38).toInt(), 255, 255, 255)
+            val midColor = Color.argb((14 + ratio * 18).toInt(), 241, 245, 249)
+            val bottomColor = Color.argb((16 + ratio * 22).toInt(), 203, 213, 225)
+            frostedSheenPaint.shader = LinearGradient(
+                0f, 0f, 0f, h.toFloat(),
+                intArrayOf(topColor, midColor, bottomColor),
+                floatArrayOf(0f, 0.35f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            frostedRimPaint.color = Color.argb((95 + ratio * 65).toInt(), 255, 255, 255)
+        } else {
+            val topColor = Color.argb((22 + ratio * 26).toInt(), 255, 255, 255)
+            val midColor = Color.argb((8 + ratio * 10).toInt(), 226, 232, 240)
+            val bottomColor = Color.argb((14 + ratio * 20).toInt(), 0, 0, 0)
+            frostedSheenPaint.shader = LinearGradient(
+                0f, 0f, 0f, h.toFloat(),
+                intArrayOf(topColor, midColor, bottomColor),
+                floatArrayOf(0f, 0.28f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            frostedRimPaint.color = Color.argb((36 + ratio * 34).toInt(), 255, 255, 255)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -664,6 +714,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
         if (Color.alpha(palette.background) > 0) {
             bgPaint.color = palette.background
             canvas.drawRect(0f, 0f, w, h, bgPaint)
+        }
+        // Khi hệ thống tắt blur phần cứng (ví dụ MIUI/HyperOS trên Mi Pad 5), phủ thêm ánh kính mờ nhẹ
+        // (shader đã cache sẵn, không cấp phát trong onDraw) để giữ cảm giác kính mờ nhất quán.
+        if (palette.frostedFallbackBlurPercent > 0 && bgTransparencyPercent > 0) {
+            ensureFrostedSheenShader(width, height)
+            canvas.drawRect(0f, 0f, w, h, frostedSheenPaint)
+            canvas.drawRect(0f, 0f, w, dp(1f), frostedRimPaint)
         }
 
         // 2. Thanh công cụ phía trên:
