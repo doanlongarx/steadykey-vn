@@ -94,4 +94,64 @@ class LandscapeStagingBufferTest {
         assertFalse(buffer.hasText())
         assertEquals("", buffer.fullText())
     }
+
+    @Test
+    fun testMidSentenceCursorInsertDeleteAndTelexEdit() {
+        val buffer = LandscapeStagingBuffer()
+        "Tooi di hocj".forEach { buffer.inputChar(it) }
+        assertEquals("Tôi di học", buffer.fullText())
+
+        // Đặt con trỏ vào sau chữ "di" (index 6) để sửa "di" -> "đi" bằng xóa và gõ Telex.
+        buffer.setCursorPosition(6)
+        assertEquals("Tôi di", buffer.beforeCursorText())
+        assertEquals(" học", buffer.afterCursorText())
+        assertEquals(6, buffer.cursorIndex())
+
+        buffer.backspace()
+        buffer.backspace()
+        assertEquals("Tôi ", buffer.beforeCursorText())
+        assertEquals("Tôi  học", buffer.fullText())
+
+        "ddi".forEach { buffer.inputChar(it) }
+        assertEquals("Tôi đi học", buffer.fullText())
+        assertEquals("Tôi ", buffer.beforeCursorText())
+        assertEquals("đi", buffer.composingText())
+        assertEquals(" học", buffer.afterCursorText())
+
+        // Bấm Enter (consumeAllForCommit) khi con trỏ vẫn nằm giữa câu phải xuất ĐỦ toàn bộ câu!
+        val committed = buffer.consumeAllForCommit()
+        assertEquals("Tôi đi học", committed)
+        assertFalse(buffer.hasText())
+    }
+
+    @Test
+    fun testMoveCursorStepAndSurrogatePairSafety() {
+        val buffer = LandscapeStagingBuffer()
+        buffer.appendDirectText("A😀B")
+        assertEquals(4, buffer.cursorIndex()) // 'A' (1) + '😀' (2) + 'B' (1)
+
+        // Dịch trái 1 bước qua 'B', rồi 1 bước qua cả emoji '😀' (2 UTF-16 code units).
+        buffer.moveCursorBy(-1)
+        assertEquals("A😀", buffer.beforeCursorText())
+        assertEquals("B", buffer.afterCursorText())
+
+        buffer.moveCursorBy(-1)
+        assertEquals("A", buffer.beforeCursorText())
+        assertEquals("😀B", buffer.afterCursorText())
+
+        // Chèn giữa 'A' và '😀B'.
+        buffer.appendDirectText(" ")
+        assertEquals("A 😀B", buffer.fullText())
+
+        // Đặt con trỏ vào giữa cặp surrogate không được làm vỡ emoji.
+        buffer.setCursorPosition(3)
+        assertEquals("A 😀", buffer.beforeCursorText())
+        assertEquals("B", buffer.afterCursorText())
+
+        // Xóa 1 từ bên trái con trỏ giữ nguyên phần sau con trỏ.
+        buffer.deletePreviousWord()
+        assertEquals("A ", buffer.beforeCursorText())
+        assertEquals("B", buffer.afterCursorText())
+        assertEquals("A B", buffer.fullText())
+    }
 }

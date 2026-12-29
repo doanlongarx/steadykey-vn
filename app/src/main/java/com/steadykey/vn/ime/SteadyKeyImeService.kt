@@ -123,6 +123,25 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
                 landscapeBuffer.clear()
                 refreshLandscapePanelAndEnterLabel()
                 refreshAutoCapState()
+                refreshParkinsonPrediction()
+            }
+            onCursorPositionRequested = { index ->
+                landscapeBuffer.setCursorPosition(index)
+                refreshLandscapePanelAndEnterLabel()
+                refreshAutoCapState()
+                refreshParkinsonPrediction()
+                if (prefs.hapticEnabled) {
+                    hapticHelper.vibrate(prefs.hapticStrengthPercent, isLight = true, crispFastMode = true)
+                }
+            }
+            onCursorMoveStep = { delta ->
+                landscapeBuffer.moveCursorBy(delta)
+                refreshLandscapePanelAndEnterLabel()
+                refreshAutoCapState()
+                refreshParkinsonPrediction()
+                if (prefs.hapticEnabled) {
+                    hapticHelper.vibrate(prefs.hapticStrengthPercent, isLight = true, crispFastMode = true)
+                }
             }
         }
         landscapePanelView = panel
@@ -578,7 +597,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         if (!::prefs.isInitialized || prefs.keyboardHeightMode.isFastNormalMode) return
         val kv = keyboardView ?: return
         val syllable = if (isLandscapeStagingActive()) {
-            VietnameseNextCharPredictor.extractCurrentSyllable(landscapeBuffer.fullText())
+            VietnameseNextCharPredictor.extractCurrentSyllable(landscapeBuffer.textBeforeCursor())
         } else {
             val composing = telexEngine.currentText()
             if (composing.isNotEmpty()) {
@@ -611,7 +630,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             return
         }
         val textBefore: CharSequence? = if (isLandscapeStagingActive()) {
-            landscapeBuffer.fullText()
+            landscapeBuffer.textBeforeCursor()
         } else {
             currentInputConnection?.getTextBeforeCursor(40, 0)
         }
@@ -630,8 +649,9 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         landscapePanelView?.visibility = if (staging) View.VISIBLE else View.GONE
         if (staging) {
             landscapePanelView?.updateContent(
-                committed = landscapeBuffer.committedText(),
-                composing = landscapeBuffer.composingText()
+                beforeCursor = landscapeBuffer.beforeCursorText(),
+                composing = landscapeBuffer.composingText(),
+                afterCursor = landscapeBuffer.afterCursorText()
             )
         }
         val enterLabel = if (staging && landscapeBuffer.hasText()) {
@@ -829,7 +849,13 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
 
     override fun onCursorMove(steps: Int) {
         if (steps == 0) return
-        if (isLandscapeStagingActive() && landscapeBuffer.hasText()) return
+        if (isLandscapeStagingActive() && landscapeBuffer.hasText()) {
+            landscapeBuffer.moveCursorBy(steps)
+            refreshLandscapePanelAndEnterLabel()
+            refreshAutoCapState()
+            refreshParkinsonPrediction()
+            return
+        }
         val ic = currentInputConnection ?: return
         inputBridge.finishComposing(ic)
         val keyCode = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
@@ -847,7 +873,7 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
             return
         }
         if (isLandscapeStagingActive()) {
-            val current = landscapeBuffer.fullText()
+            val current = landscapeBuffer.textBeforeCursor()
             if (current.length >= 2 && current.last() == ' ' && current[current.length - 2].isLetterOrDigit()) {
                 landscapeBuffer.backspace()
                 landscapeBuffer.appendDirectText(". ")
