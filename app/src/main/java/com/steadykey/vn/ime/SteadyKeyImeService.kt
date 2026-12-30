@@ -485,7 +485,9 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         inputBridge.onEditorStarted(
             inputType = inputType,
             telexEnabled = prefs.telexEnabled,
-            toneStyle = prefs.toneStyle
+            toneStyle = prefs.toneStyle,
+            initialSelStart = info?.initialSelStart ?: -1,
+            initialSelEnd = info?.initialSelEnd ?: -1
         )
         landscapeBuffer.configure(
             telexEnabled = prefs.telexEnabled && !inputBridge.isPasswordField,
@@ -540,14 +542,16 @@ class SteadyKeyImeService : InputMethodService(), KeyboardActionListener {
         candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        if (!isLandscapeStagingActive()) {
-            inputBridge.onSelectionChanged(
-                ic = currentInputConnection,
-                newSelStart = newSelStart,
-                newSelEnd = newSelEnd,
-                candidatesStart = candidatesStart,
-                candidatesEnd = candidatesEnd
-            )
+        val landscapeStaging = isLandscapeStagingActive()
+        inputBridge.onSelectionChanged(
+            ic = currentInputConnection,
+            newSelStart = newSelStart,
+            newSelEnd = newSelEnd,
+            candidatesStart = candidatesStart,
+            candidatesEnd = candidatesEnd,
+            finishComposingOnSelection = !landscapeStaging
+        )
+        if (!landscapeStaging) {
             if (newSelStart == newSelEnd && !telexEngine.hasComposing()) {
                 // Tránh gọi Binder IPC getTextBeforeCursor() giữa lúc đang gõ nhanh các ký tự thường liên tiếp.
                 val likelyMidWord = lastCharCommittedWasWord && (newSelStart == oldSelStart + 1)
